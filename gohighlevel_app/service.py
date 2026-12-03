@@ -57,7 +57,10 @@ def client_for(location_id: str, require_enabled: bool = True) -> GHLClient:
         raise GHLAPIError(f"No enabled GoHighLevel location configured for {location_id}")
     if not settings.get("private_token"):
         raise GHLAPIError(f"Location {location_id} has no private integration token")
-    return GHLClient(settings["private_token"])
+    # site_config.json can point the client at a stub server for testing:
+    #   "ghl_api_base": "http://127.0.0.1:8765"
+    base_url = frappe.conf.get("ghl_api_base") if hasattr(frappe, "conf") else None
+    return GHLClient(settings["private_token"], base_url=base_url)
 
 
 def _policy(settings: dict | None) -> str:
