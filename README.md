@@ -21,7 +21,8 @@ Two-way contact synchronisation between **GoHighLevel** (marketing / sales) and
 
 ## Requirements
 
-- Frappe / ERPNext v15 or v16
+- Frappe v16 (tested on v16.56). The v15 code paths are source-verified but
+  not exercised, so the version range is deliberately narrow.
 - Python 3.10+
 - A GoHighLevel **Private Integration Token** for each sub-account
 
