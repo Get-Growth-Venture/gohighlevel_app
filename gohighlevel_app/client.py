@@ -12,7 +12,7 @@ import requests
 
 from .constants import MAX_RETRIES, PAGE_SIZE, REQUEST_TIMEOUT
 
-DEFAULT_BASE_URL = "https://services.leadconnectorhq.com"
+BASE_URL = "https://services.leadconnectorhq.com"
 API_VERSION = "2021-07-28"
 
 
@@ -26,10 +26,9 @@ class GHLAPIError(Exception):
 
 
 class GHLClient:
-    def __init__(self, token: str, timeout: int = REQUEST_TIMEOUT, base_url: str | None = None):
+    def __init__(self, token: str, timeout: int = REQUEST_TIMEOUT):
         if not token:
             raise GHLAPIError("GoHighLevel private integration token is empty")
-        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
         self.session.headers.update(
@@ -43,7 +42,7 @@ class GHLClient:
 
     # -- transport ---------------------------------------------------------
     def _request(self, method: str, path: str, **kwargs) -> dict:
-        url = f"{self.base_url}{path}"
+        url = f"{BASE_URL}{path}"
         last_error: Exception | None = None
 
         for attempt in range(MAX_RETRIES):
