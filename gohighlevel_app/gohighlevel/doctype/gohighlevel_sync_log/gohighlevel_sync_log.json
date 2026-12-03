@@ -103,5 +103,9 @@
  "sort_order": "DESC",
  "states": [],
  "title_field": "message",
- "track_changes": 0
+ "track_changes": 0,
+ "istable": 0,
+ "default_view": "List",
+ "issingle": 0,
+ "custom": 0
 }

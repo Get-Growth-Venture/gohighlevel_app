@@ -113,5 +113,9 @@
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
- "track_changes": 1
+ "track_changes": 1,
+ "istable": 0,
+ "default_view": "List",
+ "issingle": 0,
+ "custom": 0
 }
