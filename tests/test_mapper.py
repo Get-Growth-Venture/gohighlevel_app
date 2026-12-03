@@ -168,5 +168,56 @@ class TestDatetimeParsing(unittest.TestCase):
         self.assertIsNone(mapper.parse_ghl_datetime(None))
 
 
+class TestNameCleanup(unittest.TestCase):
+    """GoHighLevel often repeats the first name inside lastName."""
+
+    def test_last_name_repeating_first_is_trimmed(self):
+        self.assertEqual(
+            mapper.split_full_name("Heidi", "Heidi Smith", "Heidi Smith"), ("Heidi", "Smith")
+        )
+
+    def test_missing_last_name_is_derived_from_full_name(self):
+        self.assertEqual(
+            mapper.split_full_name("Ada", "", "Ada Lovelace"), ("Ada", "Lovelace")
+        )
+
+    def test_clean_names_are_untouched(self):
+        self.assertEqual(
+            mapper.split_full_name("Heidi", "Smith", "Heidi Smith"), ("Heidi", "Smith")
+        )
+
+    def test_single_word_name(self):
+        self.assertEqual(mapper.split_full_name("", "", "Cher"), ("", "Cher"))
+
+    def test_name_is_cleaned_while_mapping(self):
+        values = mapper.ghl_to_contact(
+            {"id": "x", "firstName": "Heidi", "lastName": "Heidi Smith", "contactName": "Heidi Smith"}
+        )
+        self.assertEqual(values["last_name"], "Smith")
+
+
+class TestMarketingFields(unittest.TestCase):
+    def test_tags_are_joined(self):
+        values = mapper.ghl_to_contact({"id": "x", "tags": ["vip", "2026"]})
+        self.assertEqual(values["custom_ghl_tags"], "vip, 2026")
+
+    def test_source_is_mapped(self):
+        values = mapper.ghl_to_contact({"id": "x", "source": "Facebook"})
+        self.assertEqual(values["custom_ghl_source"], "Facebook")
+
+    def test_profile_photo_becomes_contact_image(self):
+        values = mapper.ghl_to_contact({"id": "x", "profilePhoto": "https://img/x.png"})
+        self.assertEqual(values["image"], "https://img/x.png")
+
+    def test_additional_emails_are_collected_and_deduplicated(self):
+        emails = mapper._collect_emails(
+            {
+                "email": "A@B.com",
+                "additionalEmails": [{"email": "c@d.com"}, {"email": "a@b.com"}],
+            }
+        )
+        self.assertEqual(emails, ["a@b.com", "c@d.com"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

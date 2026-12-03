@@ -59,6 +59,22 @@ CONTACT_FIELDS = [
         "read_only": 1,
         "insert_after": "custom_ghl_deleted",
     },
+    {
+        "fieldname": "custom_ghl_tags",
+        "label": "GoHighLevel Tags",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "insert_after": "custom_ghl_deleted_on",
+        "description": "Marketing tags copied from GoHighLevel, comma separated. Read only: they are managed in GoHighLevel.",
+    },
+    {
+        "fieldname": "custom_ghl_source",
+        "label": "GoHighLevel Source",
+        "fieldtype": "Data",
+        "read_only": 1,
+        "insert_after": "custom_ghl_tags",
+        "description": "Lead source recorded by GoHighLevel.",
+    },
 ]
 
 ADDRESS_FIELDS = [

@@ -52,6 +52,42 @@ def values_equal(field: str, left, right) -> bool:
 # ---------------------------------------------------------------------------
 # GoHighLevel -> Frappe
 # ---------------------------------------------------------------------------
+def split_full_name(first_name, last_name, full_name) -> tuple[str, str]:
+    """Clean up GoHighLevel name fields.
+
+    GHL frequently stores the whole name in ``lastName`` (or sends only a
+    ``contactName``), which produces contacts like
+    ``first="Heidi" last="Heidi Smith"``. Collapse that back to
+    ``first="Heidi" last="Smith"``.
+    """
+    first = " ".join((first_name or "").split())
+    last = " ".join((last_name or "").split())
+    full = " ".join((full_name or "").split())
+
+    if last and first and last.lower().startswith(first.lower() + " "):
+        last = last[len(first) :].strip()
+
+    if not last and full:
+        rest = full
+        if first and rest.lower().startswith(first.lower()):
+            rest = rest[len(first) :].strip()
+        last = rest
+
+    return first, last
+
+
+def _collect_emails(contact: dict) -> list:
+    emails = []
+    primary = normalize("email_id", contact.get("email"))
+    if primary:
+        emails.append(primary)
+    for item in contact.get("additionalEmails") or []:
+        candidate = normalize("email_id", (item or {}).get("email"))
+        if candidate and candidate not in emails:
+            emails.append(candidate)
+    return emails
+
+
 def ghl_to_contact(contact: dict) -> dict:
     """Map a GHL contact payload onto Frappe Contact values."""
     if not contact:
@@ -64,6 +100,27 @@ def ghl_to_contact(contact: dict) -> dict:
     if not values.get("full_name"):
         parts = [contact.get("firstName"), contact.get("lastName")]
         values["full_name"] = " ".join(p for p in parts if p) or None
+
+    first, last = split_full_name(
+        values.get("first_name"), values.get("last_name"), values.get("full_name")
+    )
+    if first:
+        values["first_name"] = first
+    if last:
+        values["last_name"] = last
+
+    # Contact.image exists in Frappe and accepts a URL, so the avatar is kept.
+    if contact.get("profilePhoto"):
+        values["image"] = contact.get("profilePhoto")
+
+    # Marketing metadata: stored read-only, never sent back to GoHighLevel.
+    tags = contact.get("tags") or []
+    if isinstance(tags, list):
+        joined = ", ".join(str(tag).strip() for tag in tags if str(tag).strip())
+        if joined:
+            values["custom_ghl_tags"] = joined
+    if contact.get("source"):
+        values["custom_ghl_source"] = str(contact["source"]).strip()
 
     if contact.get("id"):
         values["custom_gohighlevel_contact_id"] = contact.get("id")

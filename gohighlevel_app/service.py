@@ -130,6 +130,45 @@ def _split_name(full_name: str) -> tuple[str, str]:
     return parts[0], " ".join(parts[1:])
 
 
+def _sync_channels(doc, contact: dict) -> bool:
+    """Keep the primary e-mail/phone and the child tables in step with GHL.
+
+    Additive only: an e-mail that exists in Frappe but not in GoHighLevel is
+    kept, so an ERP-side addition is never silently dropped by a sync.
+    """
+    changed = False
+
+    emails = mapper._collect_emails(contact)
+    if emails:
+        if mapper.normalize("email_id", doc.get("email_id")) != emails[0]:
+            doc.email_id = emails[0]
+            changed = True
+        existing = {
+            mapper.normalize("email_id", row.email_id)
+            for row in (doc.get("email_ids") or [])
+            if row.email_id
+        }
+        missing = [email for email in emails if email not in existing]
+        if missing:
+            rows = [
+                {"email_id": email, "is_primary": 1 if index == 0 else 0}
+                for index, email in enumerate(emails)
+            ]
+            rows += [
+                {"email_id": email, "is_primary": 0} for email in existing if email not in emails
+            ]
+            doc.set("email_ids", rows)
+            changed = True
+
+    phone = contact.get("phone")
+    if phone and mapper.normalize("phone", doc.get("phone")) != mapper.normalize("phone", phone):
+        doc.phone = phone
+        doc.set("phone_nos", [{"phone": phone, "is_primary_phone": 1}])
+        changed = True
+
+    return changed
+
+
 # ---------------------------------------------------------------------------
 # Address
 # ---------------------------------------------------------------------------
@@ -203,7 +242,7 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
     name = frappe.db.get_value("Contact", {"custom_gohighlevel_contact_id": ghl_id}, "name")
 
     if not name:
-        return _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet)
+        return _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet, contact)
 
     doc = frappe.get_doc("Contact", name)
 
@@ -229,10 +268,12 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
         if field not in SHARED_FIELDS:
             contact_values[field] = value
 
-    changed = False
+    doc.flags.ignore_ghl_sync = True
     if contact_values:
-        doc.flags.ignore_ghl_sync = True
         doc.update(contact_values)
+    channels_changed = _sync_channels(doc, contact)
+    changed = False
+    if contact_values or channels_changed:
         doc.save(ignore_permissions=True)
         changed = True
 
@@ -270,7 +311,7 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
     }
 
 
-def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet) -> dict:
+def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet, contact=None) -> dict:
     values = dict(incoming)
     values["custom_custom_gohighlevel_locationid"] = location_id
     if not values.get("first_name") and not values.get("last_name"):
@@ -282,6 +323,7 @@ def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, eve
     doc = frappe.new_doc("Contact")
     doc.flags.ignore_ghl_sync = True
     doc.update({k: v for k, v in values.items() if v not in (None, "")})
+    _sync_channels(doc, contact or {})
     try:
         doc.insert(ignore_permissions=True)
     except Exception as exc:
