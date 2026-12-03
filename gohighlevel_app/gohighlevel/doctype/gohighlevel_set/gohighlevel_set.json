@@ -1,0 +1,108 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "field:location_id",
+ "creation": "2026-12-03 00:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "location_id",
+  "location_name",
+  "enabled",
+  "column_break_conn",
+  "private_token",
+  "webhook_key",
+  "section_break_sync",
+  "conflict_policy",
+  "last_sync_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "location_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Location ID",
+   "reqd": 1,
+   "unique": 1,
+   "description": "GoHighLevel sub-account (location) id."
+  },
+  {
+   "fieldname": "location_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Location Name"
+  },
+  {
+   "default": "0",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled",
+   "description": "Turn the sync on once the token and webhook key are set."
+  },
+  {
+   "fieldname": "column_break_conn",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "private_token",
+   "fieldtype": "Password",
+   "label": "Private Integration Token",
+   "description": "Created in GoHighLevel under Settings > Private Integrations."
+  },
+  {
+   "fieldname": "webhook_key",
+   "fieldtype": "Data",
+   "label": "Webhook Key",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Append ?key=<this value> to the webhook URL you paste into GoHighLevel."
+  },
+  {
+   "fieldname": "section_break_sync",
+   "fieldtype": "Section Break",
+   "label": "Sync"
+  },
+  {
+   "default": "Latest wins",
+   "fieldname": "conflict_policy",
+   "fieldtype": "Select",
+   "label": "Conflict Policy",
+   "options": "Latest wins\nGHL wins\nFrappe wins",
+   "description": "Who wins when the same field was changed in both systems."
+  },
+  {
+   "fieldname": "last_sync_at",
+   "fieldtype": "Datetime",
+   "label": "Last Full Sync",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-03 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Gohighlevel",
+ "name": "GoHighLevel Set",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

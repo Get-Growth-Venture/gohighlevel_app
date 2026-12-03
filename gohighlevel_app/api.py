@@ -1,0 +1,185 @@
+"""HTTP entry points: the GoHighLevel webhook and the manual sync buttons."""
+
+from __future__ import annotations
+
+import frappe
+
+from . import service, sync_log
+from .client import GHLAPIError
+from .constants import DEFAULT_CONFLICT_POLICY
+
+
+def _payload() -> dict:
+    try:
+        data = frappe.request.get_json(silent=True)
+    except Exception:
+        data = None
+    if not data:
+        data = dict(frappe.form_dict or {})
+    return dict(data or {})
+
+
+def _event_name(payload: dict) -> str:
+    event = payload.get("type") or payload.get("event")
+    if not event:
+        workflow = payload.get("workflow") or {}
+        if isinstance(workflow, dict):
+            event = workflow.get("name")
+    return (event or "").strip()
+
+
+def _location_id(payload: dict) -> str | None:
+    location = payload.get("locationId") or payload.get("location_id")
+    if not location:
+        block = payload.get("location") or {}
+        if isinstance(block, dict):
+            location = block.get("id")
+    return location
+
+
+def _contact_id(payload: dict) -> str | None:
+    return payload.get("id") or payload.get("contact_id") or payload.get("contactId")
+
+
+def _authorised(location_id: str | None, payload: dict) -> tuple[bool, str]:
+    """Fail closed: an unconfigured location or a wrong key is rejected."""
+    settings = service.get_settings(location_id, require_enabled=False) if location_id else None
+    if not settings:
+        return False, f"unknown location {location_id!r}"
+
+    expected = settings.get("webhook_key")
+    if not expected:
+        return False, "webhook key not configured for this location"
+
+    supplied = (
+        frappe.request.args.get("key")
+        or payload.get("key")
+        or frappe.get_request_header("X-GHL-Key")
+        or ""
+    )
+    if supplied != expected:
+        return False, "invalid webhook key"
+    return True, ""
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST", "PUT"])
+def webhook():
+    """Single entry point for every GoHighLevel event.
+
+    Responds 200 for anything we intentionally ignore so that GHL does not
+    retry forever, and 403 for authentication failures.
+    """
+    payload = _payload()
+    event = _event_name(payload)
+    location_id = _location_id(payload)
+    contact_id = _contact_id(payload)
+
+    # Installation events arrive before any token exists: only record them.
+    if event == "INSTALL":
+        _handle_install(location_id, payload)
+        return {"ok": True, "handled": "install"}
+
+    if event == "UNINSTALL":
+        _handle_uninstall(location_id)
+        return {"ok": True, "handled": "uninstall"}
+
+    allowed, reason = _authorised(location_id, payload)
+    if not allowed:
+        sync_log.log("Inbound", "Failed", event or "UnknownEvent", contact_id, None, f"Rejected: {reason}", payload)
+        frappe.local.response["http_status_code"] = 403
+        return {"ok": False, "error": reason}
+
+    if not contact_id:
+        sync_log.log("Inbound", "Skipped", event or "UnknownEvent", None, None, "No contact id in payload", payload)
+        return {"ok": True, "handled": "ignored", "reason": "no contact id"}
+
+    try:
+        if event == "ContactDelete":
+            result = service.mark_deleted(contact_id, location_id, event=event)
+        else:
+            result = _fetch_and_upsert(contact_id, location_id, event)
+    except Exception as exc:
+        # Never raise: a 500 makes GHL retry and can flood the queue.
+        sync_log.log("Inbound", "Failed", event or "UnknownEvent", contact_id, None, str(exc), payload)
+        return {"ok": False, "error": str(exc)[:300]}
+
+    return {"ok": True, "handled": result.get("status"), "contact": result.get("name")}
+
+
+def _fetch_and_upsert(contact_id: str, location_id: str, event: str) -> dict:
+    """GHL webhooks carry a partial record, so always pull the full contact."""
+    try:
+        client = service.client_for(location_id, require_enabled=False)
+        contact = client.get_contact(contact_id)
+    except GHLAPIError as exc:
+        if exc.status == 404:
+            return service.mark_deleted(contact_id, location_id, event=event)
+        raise
+    if not contact:
+        return service.mark_deleted(contact_id, location_id, event=event)
+    return service.upsert_from_ghl(contact, location_id, event=event)
+
+
+def _handle_install(location_id: str | None, payload: dict) -> None:
+    if not location_id:
+        sync_log.log("Inbound", "Failed", "INSTALL", None, None, "Install event without location id", payload)
+        return
+    if frappe.db.exists("GoHighLevel Set", location_id):
+        sync_log.log("Inbound", "Skipped", "INSTALL", None, None, "Location already configured")
+        return
+    doc = frappe.new_doc("GoHighLevel Set")
+    doc.location_id = location_id
+    doc.location_name = payload.get("companyName") or location_id
+    doc.enabled = 0  # enabled only after the token is filled in
+    doc.conflict_policy = DEFAULT_CONFLICT_POLICY
+    doc.webhook_key = frappe.generate_hash(length=32)
+    doc.insert(ignore_permissions=True)
+    sync_log.log("Inbound", "Success", "INSTALL", None, None, f"Location {location_id} registered")
+
+
+def _handle_uninstall(location_id: str | None) -> None:
+    if not location_id:
+        return
+    name = frappe.db.get_value("GoHighLevel Set", {"location_id": location_id}, "name")
+    if name:
+        frappe.db.set_value("GoHighLevel Set", name, "enabled", 0, update_modified=False)
+        sync_log.log("Inbound", "Success", "UNINSTALL", None, None, f"Location {location_id} disabled")
+
+
+# ---------------------------------------------------------------------------
+# Manual actions (desk UI)
+# ---------------------------------------------------------------------------
+@frappe.whitelist()
+def sync_contact(contact: str) -> dict:
+    """Push one contact to GoHighLevel from the Contact form button."""
+    frappe.has_permission("Contact", "write", doc=contact, throw=True)
+    return service.push_contact(contact)
+
+
+@frappe.whitelist()
+def sync_location(location_id: str) -> dict:
+    """Pull every contact of one location now."""
+    frappe.only_for("System Manager")
+    frappe.enqueue(
+        "gohighlevel_app.service.pull_location",
+        queue="long",
+        timeout=3600,
+        location_id=location_id,
+    )
+    return {"status": "queued", "location_id": location_id}
+
+
+@frappe.whitelist()
+def retry_failed_log(log_name: str) -> dict:
+    """Re-run a failed inbound event straight from the sync log."""
+    frappe.only_for("System Manager")
+    row = frappe.get_doc("GoHighLevel Sync Log", log_name)
+    if not row.ghl_contact_id:
+        frappe.throw("This log entry has no contact id to retry")
+    if not row.location_id:
+        frappe.throw("This log entry has no location id")
+    client = service.client_for(row.location_id, require_enabled=False)
+    contact = client.get_contact(row.ghl_contact_id)
+    if not contact:
+        frappe.throw("Contact no longer exists in GoHighLevel")
+    return service.upsert_from_ghl(contact, row.location_id, event="ManualRetry")

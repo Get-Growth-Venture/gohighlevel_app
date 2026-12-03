@@ -1,0 +1,468 @@
+"""Database side of the connector: the only module that writes Contact/Address.
+
+Every write that originates from GoHighLevel is marked with
+``doc.flags.ignore_ghl_sync = True`` so the outbound hook never fires for it.
+That flag is the first and most important loop breaker.
+"""
+
+from __future__ import annotations
+
+from datetime import timezone
+from zoneinfo import ZoneInfo
+
+import frappe
+
+from . import mapper, sync_log
+from .client import GHLAPIError, GHLClient
+from .constants import DEFAULT_CONFLICT_POLICY, SHARED_FIELDS
+
+CONTACT_SHARED = ("first_name", "last_name", "full_name", "email_id", "phone")
+ADDRESS_SHARED = ("address_line1", "city", "state", "pincode", "country_code")
+SETTINGS_DOCTYPE = "GoHighLevel Set"
+
+
+# ---------------------------------------------------------------------------
+# Settings / client
+# ---------------------------------------------------------------------------
+def get_settings(location_id: str, require_enabled: bool = True) -> dict | None:
+    if not location_id:
+        return None
+    filters = {"location_id": location_id}
+    if require_enabled:
+        filters["enabled"] = 1
+    rows = frappe.get_all(
+        SETTINGS_DOCTYPE,
+        filters=filters,
+        fields=[
+            "name",
+            "location_id",
+            "enabled",
+            "private_token",
+            "conflict_policy",
+            "webhook_key",
+        ],
+        limit=1,
+    )
+    return rows[0] if rows else None
+
+
+def client_for(location_id: str, require_enabled: bool = True) -> GHLClient:
+    settings = get_settings(location_id, require_enabled)
+    if not settings:
+        raise GHLAPIError(f"No enabled GoHighLevel location configured for {location_id}")
+    if not settings.get("private_token"):
+        raise GHLAPIError(f"Location {location_id} has no private integration token")
+    return GHLClient(settings["private_token"])
+
+
+def _policy(settings: dict | None) -> str:
+    return (settings or {}).get("conflict_policy") or DEFAULT_CONFLICT_POLICY
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _local_to_utc(value):
+    """Convert a naive site-timezone datetime into an aware UTC datetime."""
+    if not value:
+        return None
+    parsed = frappe.utils.get_datetime(value)
+    try:
+        tz = ZoneInfo(frappe.utils.get_system_timezone())
+        return parsed.replace(tzinfo=tz).astimezone(timezone.utc)
+    except Exception:
+        return parsed.replace(tzinfo=timezone.utc)
+
+
+def _country_name(code: str | None) -> str | None:
+    """Convert an ISO-2 country code into an ERPNext Country document name."""
+    if not code:
+        return None
+    code = str(code).strip()
+    for candidate in (code.lower(), code.upper(), code):
+        name = frappe.db.get_value("Country", {"code": candidate}, "name")
+        if name:
+            return name
+    return frappe.db.get_value("Country", {"name": code.title()}, "name")
+
+
+def _address_values(doc) -> dict:
+    """Read the address fields of a Contact into the shared-fields keyspace."""
+    values = {field: None for field in ADDRESS_SHARED}
+    if not doc or not doc.get("address"):
+        return values
+    row = frappe.db.get_value(
+        "Address",
+        doc.get("address"),
+        ["address_line1", "city", "state", "pincode", "country"],
+        as_dict=True,
+    )
+    if not row:
+        return values
+    values["address_line1"] = row.address_line1
+    values["city"] = row.city
+    values["state"] = row.state
+    values["pincode"] = row.pincode
+    if row.country:
+        code = frappe.db.get_value("Country", row.country, "code")
+        values["country_code"] = mapper.normalize("country_code", code or row.country)
+    return values
+
+
+def _local_shared(doc) -> dict:
+    """Local view of every shared field, contact side and address side."""
+    values = {field: doc.get(field) for field in CONTACT_SHARED}
+    values.update(_address_values(doc))
+    return values
+
+
+def _canonical_hash(values: dict) -> str:
+    """Hash of the shared-field view, identical on both sides of the sync."""
+    return mapper.payload_hash({field: values.get(field) for field in SHARED_FIELDS})
+
+
+def _split_name(full_name: str) -> tuple[str, str]:
+    parts = (full_name or "").split()
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], " ".join(parts[1:])
+
+
+# ---------------------------------------------------------------------------
+# Address
+# ---------------------------------------------------------------------------
+def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
+    """Create or update the Address owned by this GHL contact."""
+    if not any(address_values.get(field) for field in ADDRESS_SHARED):
+        return None
+
+    name = frappe.db.get_value("Address", {"custom_ghl_contact_id": ghl_id}, "name")
+    values = {
+        "address_line1": address_values.get("address_line1"),
+        "city": address_values.get("city"),
+        "state": address_values.get("state"),
+        "pincode": address_values.get("pincode"),
+        "custom_ghl_contact_id": ghl_id,
+    }
+    country = _country_name(address_values.get("country_code"))
+    if country:
+        values["country"] = country
+
+    try:
+        if name:
+            address = frappe.get_doc("Address", name)
+            address.flags.ignore_ghl_sync = True
+            address.update({k: v for k, v in values.items() if v not in (None, "")})
+            address.save(ignore_permissions=True)
+        else:
+            address = frappe.new_doc("Address")
+            address.flags.ignore_ghl_sync = True
+            address.update({k: v for k, v in values.items() if v not in (None, "")})
+            address.address_title = (contact_doc.get("full_name") or ghl_id)[:120]
+            address.address_type = "Billing"
+            address.insert(ignore_permissions=True)
+        return address.name
+    except Exception as exc:
+        sync_log.log(
+            "Inbound",
+            "Failed",
+            "Address",
+            ghl_contact_id=ghl_id,
+            contact=contact_doc.name if contact_doc else None,
+            message=f"Address save failed: {exc}",
+            payload=values,
+        )
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Inbound: GoHighLevel -> Frappe
+# ---------------------------------------------------------------------------
+def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = "", quiet: bool = False) -> dict:
+    """Create or update the Frappe Contact that mirrors a GHL contact."""
+    ghl_id = (contact or {}).get("id")
+    if not ghl_id:
+        return {"status": "skipped", "reason": "missing contact id"}
+
+    location_id = location_id or contact.get("locationId")
+    settings = get_settings(location_id, require_enabled=False)
+    if not settings:
+        sync_log.log(
+            "Inbound", "Skipped", event, ghl_id, None,
+            f"Location {location_id} is not configured", contact,
+        )
+        return {"status": "skipped", "reason": "location not configured"}
+
+    policy = _policy(settings)
+    incoming = mapper.ghl_to_contact(contact)
+    incoming_address = mapper.ghl_to_address(contact)
+    incoming_dt = mapper.parse_ghl_datetime(contact.get("dateUpdated"))
+
+    name = frappe.db.get_value("Contact", {"custom_gohighlevel_contact_id": ghl_id}, "name")
+
+    if not name:
+        return _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet)
+
+    doc = frappe.get_doc("Contact", name)
+
+    # Echo suppression: if what GHL tells us is exactly what we last sent,
+    # there is nothing to do and we must not write (that write would echo back).
+    incoming_view = {field: incoming.get(field) for field in CONTACT_SHARED}
+    incoming_view.update(incoming_address)
+    stored_hash = doc.get("custom_ghl_sync_hash")
+    if stored_hash and stored_hash == _canonical_hash(incoming_view):
+        if not quiet:
+            sync_log.log("Inbound", "Skipped", event, ghl_id, name, "Unchanged (echo of our own write)")
+        return {"status": "skipped", "reason": "echo"}
+
+    local = _local_shared(doc)
+    local_dt = _local_to_utc(doc.modified)
+    to_write, conflicts = mapper.resolve_conflicts(local, incoming_view, local_dt, incoming_dt, policy)
+
+    contact_values = {k: v for k, v in to_write.items() if k in CONTACT_SHARED}
+    address_values = {k: v for k, v in to_write.items() if k in ADDRESS_SHARED}
+
+    # Fields that are not shared are always taken from GHL (marketing data).
+    for field, value in incoming.items():
+        if field not in SHARED_FIELDS:
+            contact_values[field] = value
+
+    changed = False
+    if contact_values:
+        doc.flags.ignore_ghl_sync = True
+        doc.update(contact_values)
+        doc.save(ignore_permissions=True)
+        changed = True
+
+    merged_address = {field: local.get(field) for field in ADDRESS_SHARED}
+    merged_address.update(address_values)
+    address_name = _ensure_address(doc, ghl_id, merged_address)
+    if address_name and doc.get("address") != address_name:
+        frappe.db.set_value("Contact", doc.name, "address", address_name)
+        doc.address = address_name
+        changed = True
+
+    if changed:
+        frappe.db.set_value(
+            "Contact",
+            doc.name,
+            "custom_ghl_sync_hash",
+            _canonical_hash({**{f: doc.get(f) for f in CONTACT_SHARED}, **_address_values(doc)}),
+            update_modified=False,
+        )
+
+    conflicts_kept = [c for c in conflicts if c["winner"] == "Frappe"]
+    if conflicts_kept:
+        sync_log.log(
+            "Inbound", "Conflict", event, ghl_id, doc.name,
+            "; ".join(f"{c['field']}: kept {c['local']!r} over {c['incoming']!r}" for c in conflicts_kept),
+            conflicts_kept,
+        )
+    elif changed and not quiet:
+        sync_log.log("Inbound", "Success", event or "ContactUpdate", ghl_id, doc.name, "Contact updated")
+
+    return {
+        "status": "updated" if changed else "unchanged",
+        "name": doc.name,
+        "conflicts": conflicts,
+    }
+
+
+def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet) -> dict:
+    values = dict(incoming)
+    values["custom_custom_gohighlevel_locationid"] = location_id
+    if not values.get("first_name") and not values.get("last_name"):
+        first, last = _split_name(values.get("full_name"))
+        values.setdefault("first_name", first)
+        if last:
+            values.setdefault("last_name", last)
+
+    doc = frappe.new_doc("Contact")
+    doc.flags.ignore_ghl_sync = True
+    doc.update({k: v for k, v in values.items() if v not in (None, "")})
+    try:
+        doc.insert(ignore_permissions=True)
+    except Exception as exc:
+        sync_log.log("Inbound", "Failed", event, ghl_id, None, f"Contact insert failed: {exc}", incoming)
+        raise
+
+    address_name = _ensure_address(doc, ghl_id, incoming_address)
+    if address_name:
+        frappe.db.set_value("Contact", doc.name, "address", address_name)
+        doc.address = address_name
+
+    frappe.db.set_value(
+        "Contact",
+        doc.name,
+        "custom_ghl_sync_hash",
+        _canonical_hash({**{f: doc.get(f) for f in CONTACT_SHARED}, **_address_values(doc)}),
+        update_modified=False,
+    )
+
+    if not quiet:
+        sync_log.log("Inbound", "Success", event or "ContactCreate", ghl_id, doc.name, "Contact created")
+    return {"status": "created", "name": doc.name}
+
+
+def mark_deleted(ghl_id: str, location_id: str | None = None, event: str = "ContactDelete") -> dict:
+    """Soft delete, mirroring GoHighLevel's own 60 day restore window."""
+    name = frappe.db.get_value("Contact", {"custom_gohighlevel_contact_id": ghl_id}, "name")
+    if not name:
+        sync_log.log("Inbound", "Skipped", event, ghl_id, None, "Contact not found locally")
+        return {"status": "skipped", "reason": "not found"}
+
+    frappe.db.set_value(
+        "Contact",
+        name,
+        {
+            "custom_ghl_deleted": 1,
+            "custom_ghl_deleted_on": frappe.utils.now_datetime(),
+        },
+        update_modified=False,
+    )
+    sync_log.log("Inbound", "Success", event, ghl_id, name, "Marked as deleted in GoHighLevel")
+    return {"status": "deleted", "name": name}
+
+
+# ---------------------------------------------------------------------------
+# Outbound: Frappe -> GoHighLevel
+# ---------------------------------------------------------------------------
+def push_contact(docname: str) -> dict:
+    """Push one Contact to GoHighLevel. Safe to call twice (idempotent)."""
+    doc = frappe.get_doc("Contact", docname)
+
+    if doc.flags.get("ignore_ghl_sync") or frappe.flags.get("ignore_ghl_sync"):
+        return {"status": "skipped", "reason": "originated from GoHighLevel"}
+    if doc.get("custom_ghl_deleted"):
+        return {"status": "skipped", "reason": "deleted in GoHighLevel"}
+
+    location_id = doc.get("custom_custom_gohighlevel_locationid")
+    if not location_id:
+        return {"status": "skipped", "reason": "contact not linked to a location"}
+
+    settings = get_settings(location_id)
+    if not settings:
+        sync_log.log("Outbound", "Skipped", "ContactUpdate", doc.get("custom_gohighlevel_contact_id"),
+                     docname, f"Location {location_id} disabled or missing")
+        return {"status": "skipped", "reason": "location disabled"}
+
+    payload = mapper.contact_to_ghl(doc.as_dict(), _address_dict(doc))
+    if not payload:
+        return {"status": "skipped", "reason": "nothing to send"}
+
+    client = client_for(location_id)
+    ghl_id = doc.get("custom_gohighlevel_contact_id")
+
+    try:
+        if ghl_id:
+            result = client.update_contact(ghl_id, payload)
+        else:
+            result = client.create_contact({**payload, "locationId": location_id})
+            ghl_id = result.get("id")
+            if ghl_id:
+                frappe.db.set_value("Contact", docname, "custom_gohighlevel_contact_id", ghl_id,
+                                    update_modified=False)
+    except GHLAPIError as exc:
+        sync_log.log("Outbound", "Failed", "ContactUpdate", ghl_id, docname, str(exc), payload)
+        raise
+
+    frappe.db.set_value(
+        "Contact",
+        docname,
+        "custom_ghl_sync_hash",
+        _canonical_hash({**{f: doc.get(f) for f in CONTACT_SHARED}, **_address_values(doc)}),
+        update_modified=False,
+    )
+    sync_log.log("Outbound", "Success", "ContactUpdate", ghl_id, docname, "Pushed to GoHighLevel", payload)
+    return {"status": "pushed", "ghl_id": ghl_id}
+
+
+def delete_in_ghl(docname: str) -> dict:
+    """Mirror a Frappe delete into GoHighLevel (GHL itself only soft deletes)."""
+    doc = frappe.get_doc("Contact", docname)
+    ghl_id = doc.get("custom_gohighlevel_contact_id")
+    location_id = doc.get("custom_custom_gohighlevel_locationid")
+
+    if doc.flags.get("ignore_ghl_sync") or not ghl_id or not location_id:
+        return {"status": "skipped", "reason": "not linked"}
+    return delete_by_id(ghl_id, location_id, docname)
+
+
+def delete_by_id(ghl_id: str, location_id: str, docname: str | None = None) -> dict:
+    """Delete a GHL contact by id. 404 means "already gone" and is not an error."""
+    client = client_for(location_id)
+    try:
+        client.delete_contact(ghl_id)
+    except GHLAPIError as exc:
+        if exc.status != 404:
+            sync_log.log("Outbound", "Failed", "ContactDelete", ghl_id, docname, str(exc))
+            raise
+    sync_log.log("Outbound", "Success", "ContactDelete", ghl_id, docname, "Deleted in GoHighLevel")
+    return {"status": "deleted", "ghl_id": ghl_id}
+
+
+def _address_dict(doc) -> dict | None:
+    if not doc.get("address"):
+        return None
+    row = frappe.db.get_value(
+        "Address", doc.get("address"),
+        ["address_line1", "city", "state", "pincode", "country"], as_dict=True,
+    )
+    if not row:
+        return None
+    country_code = None
+    if row.country:
+        country_code = frappe.db.get_value("Country", row.country, "code") or row.country
+    return {
+        "address_line1": row.address_line1,
+        "city": row.city,
+        "state": row.state,
+        "pincode": row.pincode,
+        "country_code": country_code,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Bulk pull
+# ---------------------------------------------------------------------------
+def pull_location(location_id: str, event: str = "ScheduledPull") -> dict:
+    settings = get_settings(location_id)
+    if not settings:
+        return {"status": "skipped", "reason": "location disabled"}
+
+    client = client_for(location_id)
+    created = updated = skipped = failed = 0
+
+    for contact in client.iter_contacts(location_id):
+        try:
+            result = upsert_from_ghl(contact, location_id, event=event, quiet=True)
+            status = result.get("status")
+            if status == "created":
+                created += 1
+            elif status == "updated":
+                updated += 1
+            else:
+                skipped += 1
+        except Exception as exc:
+            failed += 1
+            sync_log.log("Inbound", "Failed", event, contact.get("id"), None, str(exc), contact)
+
+    frappe.db.set_value(SETTINGS_DOCTYPE, settings["name"], "last_sync_at", frappe.utils.now_datetime(),
+                        update_modified=False)
+    summary = {"location_id": location_id, "created": created, "updated": updated,
+               "skipped": skipped, "failed": failed}
+    sync_log.log("Inbound", "Success" if not failed else "Failed", event, None, None, str(summary), summary)
+    return summary
+
+
+def pull_all() -> list:
+    results = []
+    for row in frappe.get_all(SETTINGS_DOCTYPE, filters={"enabled": 1}, fields=["location_id"]):
+        try:
+            results.append(pull_location(row.location_id))
+        except Exception as exc:
+            sync_log.log("Inbound", "Failed", "ScheduledPull", None, None, f"{row.location_id}: {exc}")
+            results.append({"location_id": row.location_id, "error": str(exc)})
+    return results

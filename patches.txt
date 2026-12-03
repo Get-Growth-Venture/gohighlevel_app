@@ -1,0 +1,5 @@
+[pre_model_sync]
+
+[post_model_sync]
+gohighlevel_app.patches.v1_0.ensure_custom_fields
+gohighlevel_app.patches.v1_0.repair_legacy_fields

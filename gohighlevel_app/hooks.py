@@ -1,0 +1,37 @@
+app_name = "gohighlevel_app"
+app_title = "GoHighLevel Integration"
+app_publisher = "Get Growth Venture"
+app_description = "Two-way contact sync between GoHighLevel and Frappe"
+app_email = ""
+app_license = "mit"
+
+# ---------------------------------------------------------------------------
+# Document events (outbound half of the sync)
+# ---------------------------------------------------------------------------
+# Every handler below is non-blocking: it only queues a background job. A failed
+# push can never prevent a user from saving a contact.
+doc_events = {
+    "Contact": {
+        "after_insert": "gohighlevel_app.events.after_insert",
+        "on_update": "gohighlevel_app.events.on_update",
+        "on_trash": "gohighlevel_app.events.on_trash",
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Scheduled tasks (safety net for missed webhooks)
+# ---------------------------------------------------------------------------
+scheduler_events = {
+    "daily_long": [
+        "gohighlevel_app.service.pull_all",
+    ],
+}
+
+# ---------------------------------------------------------------------------
+# Installation
+# ---------------------------------------------------------------------------
+after_install = "gohighlevel_app.install.after_install"
+
+# No fixtures. Custom fields are created by gohighlevel_app.install so that the
+# app never rewrites unrelated Custom Field records on migrate.
+fixtures = []
