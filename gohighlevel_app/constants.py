@@ -38,6 +38,9 @@ FRAPPE_OWNED_FIELDS = (
 )
 
 CONFLICT_POLICIES = ("Latest wins", "GHL wins", "Frappe wins")
+
+SYNC_DIRECTIONS = ("Two-way", "GHL to Frappe", "Frappe to GHL")
+DEFAULT_SYNC_DIRECTION = "Two-way"
 DEFAULT_CONFLICT_POLICY = "Latest wins"
 
 # ---------------------------------------------------------------------------

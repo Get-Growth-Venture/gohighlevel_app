@@ -50,6 +50,20 @@ custom fields on your site.
    for the events `ContactCreate`, `ContactUpdate` and `ContactDelete`.
 5. Tick **Enabled** and press **Sync contacts now** to pull the existing contacts.
 
+### Sync direction
+
+Each location has a **Sync Direction** switch, so the behaviour can be changed
+without touching code:
+
+| Direction | Inbound (GHL → Frappe) | Outbound (Frappe → GHL) |
+|---|---|---|
+| `Two-way` (default) | yes | yes |
+| `GHL to Frappe` | yes | **no** — Frappe is a read-only mirror |
+| `Frappe to GHL` | **no** | yes |
+
+This mirrors how the commercial Odoo connector exposes direction as a setting
+rather than hard-coding it.
+
 ### Conflict policy
 
 | Policy | Behaviour |

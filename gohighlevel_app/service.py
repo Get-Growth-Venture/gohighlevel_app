@@ -14,7 +14,11 @@ import frappe
 
 from . import mapper, sync_log
 from .client import GHLAPIError, GHLClient
-from .constants import DEFAULT_CONFLICT_POLICY, SHARED_FIELDS
+from .constants import (
+    DEFAULT_CONFLICT_POLICY,
+    DEFAULT_SYNC_DIRECTION,
+    SHARED_FIELDS,
+)
 
 CONTACT_SHARED = ("first_name", "last_name", "full_name", "email_id", "phone")
 ADDRESS_SHARED = ("address_line1", "city", "state", "pincode", "country_code")
@@ -39,6 +43,7 @@ def get_settings(location_id: str, require_enabled: bool = True) -> dict | None:
             "enabled",
             "private_token",
             "conflict_policy",
+            "sync_direction",
             "webhook_key",
         ],
         limit=1,
@@ -57,6 +62,18 @@ def client_for(location_id: str, require_enabled: bool = True) -> GHLClient:
 
 def _policy(settings: dict | None) -> str:
     return (settings or {}).get("conflict_policy") or DEFAULT_CONFLICT_POLICY
+
+
+def _direction(settings: dict | None) -> str:
+    return (settings or {}).get("sync_direction") or DEFAULT_SYNC_DIRECTION
+
+
+def allows_inbound(settings: dict | None) -> bool:
+    return _direction(settings) != "Frappe to GHL"
+
+
+def allows_outbound(settings: dict | None) -> bool:
+    return _direction(settings) != "GHL to Frappe"
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +251,9 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
         )
         return {"status": "skipped", "reason": "location not configured"}
 
+    if not allows_inbound(settings):
+        return {"status": "skipped", "reason": "inbound disabled by sync direction"}
+
     policy = _policy(settings)
     incoming = mapper.ghl_to_contact(contact)
     incoming_address = mapper.ghl_to_address(contact)
@@ -389,6 +409,8 @@ def push_contact(docname: str) -> dict:
         sync_log.log("Outbound", "Skipped", "ContactUpdate", doc.get("custom_gohighlevel_contact_id"),
                      docname, f"Location {location_id} disabled or missing")
         return {"status": "skipped", "reason": "location disabled"}
+    if not allows_outbound(settings):
+        return {"status": "skipped", "reason": "outbound disabled by sync direction"}
 
     payload = mapper.contact_to_ghl(doc.as_dict(), _address_dict(doc))
     if not payload:
@@ -473,6 +495,8 @@ def pull_location(location_id: str, event: str = "ScheduledPull") -> dict:
     settings = get_settings(location_id)
     if not settings:
         return {"status": "skipped", "reason": "location disabled"}
+    if not allows_inbound(settings):
+        return {"status": "skipped", "reason": "inbound disabled by sync direction"}
 
     client = client_for(location_id)
     created = updated = skipped = failed = 0
