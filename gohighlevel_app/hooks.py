@@ -25,6 +25,9 @@ scheduler_events = {
     "daily_long": [
         "gohighlevel_app.service.pull_all",
     ],
+    "weekly": [
+        "gohighlevel_app.service.prune_sync_log",
+    ],
 }
 
 # ---------------------------------------------------------------------------

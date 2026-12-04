@@ -418,6 +418,9 @@ def mark_deleted(ghl_id: str, location_id: str | None = None, event: str = "Cont
 # ---------------------------------------------------------------------------
 def push_contact(docname: str) -> dict:
     """Push one Contact to GoHighLevel. Safe to call twice (idempotent)."""
+    if not frappe.db.exists("Contact", docname):
+        # Created and deleted again before the queue picked the job up.
+        return {"status": "skipped", "reason": "document no longer exists"}
     doc = frappe.get_doc("Contact", docname)
 
     if doc.flags.get("ignore_ghl_sync") or frappe.flags.get("ignore_ghl_sync"):
@@ -481,7 +484,12 @@ def delete_in_ghl(docname: str) -> dict:
 
 def delete_by_id(ghl_id: str, location_id: str, docname: str | None = None) -> dict:
     """Delete a GHL contact by id. 404 means "already gone" and is not an error."""
-    client = client_for(location_id)
+    try:
+        client = client_for(location_id)
+    except GHLAPIError as exc:
+        sync_log.log("Outbound", "Failed", "ContactDelete", ghl_id, docname,
+                     f"Cannot delete: {exc}", location_id=location_id)
+        raise
     try:
         client.delete_contact(ghl_id)
     except GHLAPIError as exc:
@@ -583,6 +591,16 @@ def _pull_location(location_id: str, settings: dict, event: str, limit: int | No
                  summary, location_id=location_id)
     frappe.db.commit()
     return summary
+
+
+def prune_sync_log(days: int = 90) -> int:
+    """Delete sync log rows older than `days`. Runs weekly."""
+    cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -days)
+    removed = frappe.db.count("GoHighLevel Sync Log", {"creation": ["<", cutoff]})
+    if removed:
+        frappe.db.delete("GoHighLevel Sync Log", {"creation": ["<", cutoff]})
+        frappe.db.commit()
+    return removed
 
 
 def pull_all() -> list:
