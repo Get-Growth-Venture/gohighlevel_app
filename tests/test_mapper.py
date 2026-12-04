@@ -153,6 +153,17 @@ class TestConflictResolution(unittest.TestCase):
         self.assertEqual(to_write, {})
         self.assertEqual(conflicts[0]["winner"], "Frappe")
 
+    def test_empty_local_is_filled_even_under_frappe_wins(self):
+        """A blank field is a gap, not a preference: it must always be filled."""
+        local = {"phone": ""}
+        incoming = {"phone": "+1 604 555 0100"}
+        to_write, conflicts = mapper.resolve_conflicts(
+            local, incoming, datetime(2026, 12, 2, tzinfo=timezone.utc),
+            datetime(2026, 12, 1, tzinfo=timezone.utc), "Frappe wins"
+        )
+        self.assertEqual(to_write["phone"], "+1 604 555 0100")
+        self.assertEqual(conflicts[0]["reason"], "local empty")
+
     def test_missing_timestamp_falls_back_to_ghl(self):
         to_write, _ = mapper.resolve_conflicts(self.local, self.incoming, None, None, "Latest wins")
         self.assertEqual(to_write["first_name"], "New")

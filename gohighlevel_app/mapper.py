@@ -233,6 +233,14 @@ def resolve_conflicts(
         if values_equal(field, old, new):
             continue
 
+        # An empty local value is a gap, not an opinion: filling it never
+        # overwrites anything, so it is allowed regardless of the policy.
+        if not normalize(field, old) and normalize(field, new):
+            to_write[field] = new
+            conflicts.append({"field": field, "local": old, "incoming": new,
+                              "winner": "GHL", "reason": "local empty"})
+            continue
+
         if policy == "GHL wins":
             winner = "GHL"
         elif policy == "Frappe wins":

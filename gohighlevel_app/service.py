@@ -23,6 +23,7 @@ from .constants import (
 CONTACT_SHARED = ("first_name", "last_name", "full_name", "email_id", "phone")
 ADDRESS_SHARED = ("address_line1", "city", "state", "pincode", "country_code")
 SETTINGS_DOCTYPE = "GoHighLevel Set"
+COMMIT_EVERY = 200
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +323,11 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
             update_modified=False,
         )
 
-    conflicts_kept = [c for c in conflicts if c["winner"] == "Frappe"]
+    conflicts_kept = [
+        c for c in conflicts
+        if c["winner"] == "Frappe"
+        and not (c["field"] in ADDRESS_SHARED and not doc.get("address"))
+    ]
     if conflicts_kept:
         sync_log.log(
             "Inbound", "Conflict", event, ghl_id, doc.name,
@@ -355,8 +360,20 @@ def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, eve
     try:
         doc.insert(ignore_permissions=True)
     except Exception as exc:
-        sync_log.log("Inbound", "Failed", event, ghl_id, None, f"Contact insert failed: {exc}", incoming)
-        raise
+        # A concurrent pull may have inserted this contact between our lookup
+        # and this insert. Re-read it and continue as an update instead of
+        # recording a duplicate key error.
+        frappe.db.rollback()
+        existing = frappe.db.get_value("Contact", {"custom_gohighlevel_contact_id": ghl_id}, "name")
+        if not existing:
+            sync_log.log("Inbound", "Failed", event, ghl_id, None,
+                         f"Contact insert failed: {exc}", incoming, location_id=location_id)
+            raise
+        doc = frappe.get_doc("Contact", existing)
+        doc.flags.ignore_ghl_sync = True
+        doc.update({k: v for k, v in values.items() if v not in (None, "")})
+        _sync_channels(doc, contact or {})
+        doc.save(ignore_permissions=True)
 
     address_name = _ensure_address(doc, ghl_id, incoming_address)
     if address_name:
@@ -506,6 +523,23 @@ def pull_location(location_id: str, event: str = "ScheduledPull", limit: int | N
     if not allows_inbound(settings):
         return {"status": "skipped", "reason": "inbound disabled by sync direction"}
 
+    # One pull per location at a time. Two concurrent runs insert the same
+    # contacts and fight over the same primary keys.
+    lock_key = f"gohighlevel_pull:{location_id}"
+    cache = frappe.cache()
+    if not cache.set(lock_key, "1", ex=3600, nx=True):
+        sync_log.log("Inbound", "Skipped", event, None, None,
+                     "A pull for this location is already running", location_id=location_id)
+        return {"status": "skipped", "reason": "already running"}
+
+    try:
+        return _pull_location(location_id, settings, event, limit)
+    finally:
+        cache.delete(lock_key)
+
+
+def _pull_location(location_id: str, settings: dict, event: str, limit: int | None) -> dict:
+
     client = client_for(location_id)
     created = updated = skipped = failed = 0
 
@@ -533,13 +567,21 @@ def pull_location(location_id: str, event: str = "ScheduledPull", limit: int | N
                 skipped += 1
         except Exception as exc:
             failed += 1
-            sync_log.log("Inbound", "Failed", event, contact.get("id"), None, str(exc), contact)
+            sync_log.log("Inbound", "Failed", event, contact.get("id"), None, str(exc), contact,
+                         location_id=location_id)
+
+        # Commit in batches: one 6,500 document transaction would hold locks for
+        # the whole run and lose everything on a single late failure.
+        if index % COMMIT_EVERY == COMMIT_EVERY - 1:
+            frappe.db.commit()
 
     frappe.db.set_value(SETTINGS_DOCTYPE, settings["name"], "last_sync_at", frappe.utils.now_datetime(),
                         update_modified=False)
     summary = {"location_id": location_id, "created": created, "updated": updated,
                "skipped": skipped, "failed": failed}
-    sync_log.log("Inbound", "Success" if not failed else "Failed", event, None, None, str(summary), summary)
+    sync_log.log("Inbound", "Success" if not failed else "Failed", event, None, None, str(summary),
+                 summary, location_id=location_id)
+    frappe.db.commit()
     return summary
 
 
