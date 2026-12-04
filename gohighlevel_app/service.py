@@ -41,7 +41,6 @@ def get_settings(location_id: str, require_enabled: bool = True) -> dict | None:
             "name",
             "location_id",
             "enabled",
-            "private_token",
             "conflict_policy",
             "sync_direction",
             "webhook_key",
@@ -55,9 +54,12 @@ def client_for(location_id: str, require_enabled: bool = True) -> GHLClient:
     settings = get_settings(location_id, require_enabled)
     if not settings:
         raise GHLAPIError(f"No enabled GoHighLevel location configured for {location_id}")
-    if not settings.get("private_token"):
+    token = frappe.get_doc(SETTINGS_DOCTYPE, settings["name"]).get_password(
+        "private_token", raise_exception=False
+    )
+    if not token:
         raise GHLAPIError(f"Location {location_id} has no private integration token")
-    return GHLClient(settings["private_token"])
+    return GHLClient(token)
 
 
 def _policy(settings: dict | None) -> str:
@@ -190,7 +192,13 @@ def _sync_channels(doc, contact: dict) -> bool:
 # Address
 # ---------------------------------------------------------------------------
 def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
-    """Create or update the Address owned by this GHL contact."""
+    """Create or update the Address owned by this GHL contact.
+
+    Frappe requires address_line1 on Address, so a contact that only carries a
+    city or a country gets no Address document; the values stay on the Contact.
+    """
+    if not address_values.get("address_line1"):
+        return None
     if not any(address_values.get(field) for field in ADDRESS_SHARED):
         return None
 
@@ -491,7 +499,7 @@ def _address_dict(doc) -> dict | None:
 # ---------------------------------------------------------------------------
 # Bulk pull
 # ---------------------------------------------------------------------------
-def pull_location(location_id: str, event: str = "ScheduledPull") -> dict:
+def pull_location(location_id: str, event: str = "ScheduledPull", limit: int | None = None) -> dict:
     settings = get_settings(location_id)
     if not settings:
         return {"status": "skipped", "reason": "location disabled"}
@@ -501,7 +509,19 @@ def pull_location(location_id: str, event: str = "ScheduledPull") -> dict:
     client = client_for(location_id)
     created = updated = skipped = failed = 0
 
-    for contact in client.iter_contacts(location_id):
+    try:
+        contacts = client.iter_contacts(location_id)
+    except Exception as exc:
+        sync_log.log(
+            "Inbound", "Failed", event, None, None,
+            f"Cannot list contacts: {type(exc).__name__}: {exc}",
+            location_id=location_id,
+        )
+        raise
+
+    for index, contact in enumerate(contacts):
+        if limit and index >= limit:
+            break
         try:
             result = upsert_from_ghl(contact, location_id, event=event, quiet=True)
             status = result.get("status")
