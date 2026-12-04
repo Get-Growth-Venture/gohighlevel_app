@@ -42,8 +42,32 @@ def _enqueue(method: str, docname: str, **kwargs) -> None:
         )
 
 
+def _default_location(doc):
+    """With exactly one enabled location, a new contact belongs to it.
+
+    Asking a user to pick the location by hand is a trap: the field looks
+    optional, the contact silently never syncs, and nothing tells them why.
+    """
+    if doc.get(SYNC_FIELD):
+        return doc.get(SYNC_FIELD)
+    locations = frappe.get_all(
+        "GoHighLevel Set", filters={"enabled": 1}, pluck="location_id", limit=2
+    )
+    if len(locations) != 1:
+        return None
+    frappe.db.set_value("Contact", doc.name, SYNC_FIELD, locations[0], update_modified=False)
+    doc.set(SYNC_FIELD, locations[0])
+    return locations[0]
+
+
 def after_insert(doc, method=None):
-    if _skip(doc):
+    if frappe.flags.get("ignore_ghl_sync") or doc.flags.get("ignore_ghl_sync"):
+        return
+    if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch:
+        return
+    if doc.get("custom_ghl_deleted"):
+        return
+    if not _default_location(doc):
         return
     _enqueue("gohighlevel_app.service.push_contact", doc.name)
 

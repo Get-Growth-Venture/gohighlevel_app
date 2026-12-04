@@ -66,6 +66,12 @@ class TestFrappeToGhl(unittest.TestCase):
         self.assertNotIn("lastName", payload)
         self.assertNotIn("email", payload)
 
+    def test_full_name_is_sent_as_name_not_contact_name(self):
+        """The write API rejects "contactName"; it only accepts "name"."""
+        payload = mapper.contact_to_ghl({"full_name": "Heidi Smith"})
+        self.assertEqual(payload.get("name"), "Heidi Smith")
+        self.assertNotIn("contactName", payload)
+
     def test_includes_address_and_country(self):
         payload = mapper.contact_to_ghl(
             {"first_name": "A"},

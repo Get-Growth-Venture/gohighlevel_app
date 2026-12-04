@@ -56,8 +56,19 @@ GHL_TO_CONTACT = {
     "companyName": "company_name",
 }
 
-# Frappe Contact field -> GHL contact key
-CONTACT_TO_GHL = {v: k for k, v in GHL_TO_CONTACT.items()}
+# Frappe Contact field -> GHL contact key.
+# Written out by hand on purpose: the write API calls the full name "name",
+# while the read API returns "contactName". Inverting GHL_TO_CONTACT produces
+# "contactName", which GoHighLevel rejects with
+#   422 property contactName should not exist
+CONTACT_TO_GHL = {
+    "first_name": "firstName",
+    "last_name": "lastName",
+    "full_name": "name",
+    "email_id": "email",
+    "phone": "phone",
+    "company_name": "companyName",
+}
 
 # GHL contact key -> Frappe Address field
 GHL_TO_ADDRESS = {
