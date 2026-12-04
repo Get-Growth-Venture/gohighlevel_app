@@ -5,6 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import MODULE
+from .setup_guide import SETUP_PAGE_HTML
 
 CONTACT_FIELDS = [
     {
@@ -147,6 +148,37 @@ def ensure_custom_fields() -> None:
     repair_legacy_fields()
 
 
+SETUP_PAGE_ROUTE = "ghl-setup"
+SETUP_PAGE_TITLE = "GoHighLevel real-time sync - setup guide"
+
+
+def setup_page_html() -> str:
+    return SETUP_PAGE_HTML
+
+
+def ensure_setup_page() -> None:
+    """Publish an in-app setup guide so a customer can wire GoHighLevel alone."""
+    if frappe.db.exists("Web Page", {"route": SETUP_PAGE_ROUTE}):
+        return
+    try:
+        frappe.get_doc(
+            {
+                "doctype": "Web Page",
+                "title": SETUP_PAGE_TITLE,
+                "route": SETUP_PAGE_ROUTE,
+                "published": 1,
+                "main_section_html": setup_page_html(),
+            }
+        ).insert(ignore_permissions=True)
+    except Exception:
+        frappe.log_error(
+            title="gohighlevel_app: could not create setup page",
+            message=frappe.get_traceback(),
+        )
+
+
 def after_install() -> None:
     ensure_custom_fields()
+    ensure_setup_page()
     frappe.db.commit()
+

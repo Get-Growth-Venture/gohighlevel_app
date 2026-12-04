@@ -41,23 +41,49 @@ def _contact_id(payload: dict) -> str | None:
     return payload.get("id") or payload.get("contact_id") or payload.get("contactId")
 
 
-def _authorised(location_id: str | None, payload: dict) -> tuple[bool, str]:
-    """Fail closed: an unconfigured location or a wrong key is rejected."""
-    settings = service.get_settings(location_id, require_enabled=False) if location_id else None
-    if not settings:
-        return False, f"unknown location {location_id!r}"
-
-    expected = settings.get("webhook_key")
-    if not expected:
-        return False, "webhook key not configured for this location"
-
-    supplied = (
+def _supplied_key(payload: dict) -> str:
+    return (
         frappe.request.args.get("key")
         or payload.get("key")
         or frappe.get_request_header("X-GHL-Key")
         or ""
     )
-    if supplied != expected:
+
+
+def _settings_for_request(location_id: str | None, payload: dict):
+    """Resolve the location either from the payload or from the webhook key.
+
+    A GoHighLevel workflow webhook is built per location and cannot always
+    interpolate the location id, but the URL we hand out already carries
+    ?key=<webhook_key>, so the key alone identifies the location.
+    """
+    if location_id:
+        settings = service.get_settings(location_id, require_enabled=False)
+        if settings:
+            return settings
+    key = _supplied_key(payload)
+    if key:
+        rows = frappe.get_all(
+            "GoHighLevel Set",
+            filters={"webhook_key": key},
+            fields=["name", "location_id", "webhook_key"],
+            limit=1,
+        )
+        if rows:
+            return rows[0]
+    return None
+
+
+def _authorised(settings, payload: dict) -> tuple[bool, str]:
+    """Fail closed: an unconfigured location or a wrong key is rejected."""
+    if not settings:
+        return False, "unknown location (no matching webhook key)"
+
+    expected = settings.get("webhook_key")
+    if not expected:
+        return False, "webhook key not configured for this location"
+
+    if _supplied_key(payload) != expected:
         return False, "invalid webhook key"
     return True, ""
 
@@ -83,7 +109,11 @@ def webhook():
         _handle_uninstall(location_id)
         return {"ok": True, "handled": "uninstall"}
 
-    allowed, reason = _authorised(location_id, payload)
+    settings = _settings_for_request(location_id, payload)
+    if settings:
+        location_id = settings.get("location_id") or location_id
+
+    allowed, reason = _authorised(settings, payload)
     if not allowed:
         sync_log.log("Inbound", "Failed", event or "UnknownEvent", contact_id, None, f"Rejected: {reason}", payload)
         frappe.local.response["http_status_code"] = 403
