@@ -84,6 +84,9 @@ ADDRESS_TO_GHL = {v: k for k, v in GHL_TO_ADDRESS.items()}
 # Limits
 # ---------------------------------------------------------------------------
 MAX_LOG_PAYLOAD = 20000
+# Deletions above this rate are treated as an accident, not a decision.
+BULK_DELETE_LIMIT = 25
+BULK_DELETE_WINDOW = 600
 PAGE_SIZE = 100
 REQUEST_TIMEOUT = 20
 MAX_RETRIES = 3

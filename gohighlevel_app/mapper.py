@@ -33,6 +33,10 @@ def normalize(field: str, value):
         return ""
     if field in ("email_id", "email"):
         return str(value).strip().lower()
+    if field in ("first_name", "last_name", "full_name"):
+        # GoHighLevel spells the same name differently in its list and detail
+        # endpoints ("david" vs "David"). Case is not a change.
+        return " ".join(str(value).split()).casefold()
     if field in ("phone",):
         # Keep digits only: "+1 (250) 555-0100" and "12505550100" are the same number.
         return PHONE_ALLOWED.sub("", str(value)).lstrip("+")
@@ -230,6 +234,14 @@ def resolve_conflicts(
             continue
         old = local.get(field)
         new = incoming.get(field)
+
+        # GoHighLevel omits fields it has no value for, and its list endpoint
+        # returns fewer fields than its detail endpoint. An absent value is
+        # silence, not an instruction to erase what we already have: without
+        # this guard a partial payload blanks a contact.
+        if not normalize(field, new):
+            continue
+
         if values_equal(field, old, new):
             continue
 

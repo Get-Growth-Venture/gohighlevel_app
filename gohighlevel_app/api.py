@@ -8,6 +8,8 @@ from . import service, sync_log
 from .client import GHLAPIError
 from .constants import DEFAULT_CONFLICT_POLICY
 
+SETTINGS_DOCTYPE = "GoHighLevel Set"
+
 
 def _payload() -> dict:
     try:
@@ -41,6 +43,18 @@ def _contact_id(payload: dict) -> str | None:
     return payload.get("id") or payload.get("contact_id") or payload.get("contactId")
 
 
+def _log_paused_once(event, contact_id, payload) -> None:
+    """Record a paused-location event once per ten minutes, not once per retry."""
+    key = f"ghl:paused-log:{event}:{contact_id}"
+    cache = frappe.cache()
+    if cache.get_value(key):
+        return
+    cache.set_value(key, 1, expires_in_sec=600)
+    sync_log.log("Inbound", "Skipped", event or "UnknownEvent", contact_id, None,
+                 "PAUSED: event rejected with 503 so GoHighLevel retries it instead of losing it",
+                 payload)
+
+
 def _supplied_key(payload: dict) -> str:
     return (
         frappe.request.args.get("key")
@@ -66,7 +80,7 @@ def _settings_for_request(location_id: str | None, payload: dict):
         rows = frappe.get_all(
             "GoHighLevel Set",
             filters={"webhook_key": key},
-            fields=["name", "location_id", "webhook_key"],
+            fields=["name", "location_id", "webhook_key", "enabled"],
             limit=1,
         )
         if rows:
@@ -113,6 +127,15 @@ def webhook():
     if settings:
         location_id = settings.get("location_id") or location_id
 
+    if settings and not settings.get("enabled"):
+        # A paused location must not swallow events: GoHighLevel deletes cannot
+        # be recovered by listing contacts, so an event answered with 200 and
+        # dropped is lost forever. Answering 503 makes GoHighLevel retry, which
+        # buffers the events for as long as its retry window allows.
+        _log_paused_once(event, contact_id, payload)
+        frappe.local.response["http_status_code"] = 503
+        return {"ok": False, "error": "location paused, retry later"}
+
     allowed, reason = _authorised(settings, payload)
     if not allowed:
         sync_log.log("Inbound", "Failed", event or "UnknownEvent", contact_id, None, f"Rejected: {reason}", payload)
@@ -134,6 +157,30 @@ def webhook():
         return {"ok": False, "error": str(exc)[:300]}
 
     return {"ok": True, "handled": result.get("status"), "contact": result.get("name")}
+
+
+@frappe.whitelist()
+def reset_webhook_key(location_id: str) -> dict:
+    """Issue a new key, invalidating every URL handed out so far.
+
+    Pausing a location is what the Enabled checkbox is for: the key is kept so
+    the workflow already configured in GoHighLevel keeps working when sync is
+    switched back on. Resetting the key is the destructive action, used when a
+    URL leaked or the location is being handed to someone else.
+    """
+    frappe.only_for(("System Manager",))
+    if not frappe.db.exists(SETTINGS_DOCTYPE, location_id):
+        frappe.throw(f"Unknown location {location_id}")
+
+    doc = frappe.get_doc(SETTINGS_DOCTYPE, location_id)
+    doc.webhook_key = frappe.generate_hash(length=32)
+    doc.flags.ignore_ghl_sync = True
+    doc.save(ignore_permissions=True)
+
+    sync_log.log("System", "Success", "ResetWebhookKey", None, None,
+                 "Webhook key rotated. Update the URL in GoHighLevel.",
+                 location_id=location_id)
+    return {"ok": True, "webhook_key": doc.webhook_key}
 
 
 def _fetch_and_upsert(contact_id: str, location_id: str, event: str) -> dict:

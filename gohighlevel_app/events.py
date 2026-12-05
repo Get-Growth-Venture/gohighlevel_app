@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import frappe
 
+from .constants import BULK_DELETE_LIMIT, BULK_DELETE_WINDOW
+
 SYNC_FIELD = "custom_custom_gohighlevel_locationid"
 
 
@@ -78,6 +80,52 @@ def on_update(doc, method=None):
     _enqueue("gohighlevel_app.service.push_contact", doc.name)
 
 
+def _delete_limit(location_id: str) -> int:
+    """How many deletions stop looking like work and start looking like an accident.
+
+    A fixed number is wrong for both ends of the range: 25 is nothing to a
+    20,000 contact account and everything to a 60 contact one. Two percent of
+    the location, floored at 25, adapts without needing configuration.
+    """
+    cache = frappe.cache()
+    key = f"ghl:delete-limit:{location_id}"
+    cached = cache.get_value(key)
+    if cached:
+        return int(cached)
+
+    total = frappe.db.count(
+        "Contact", {"custom_custom_gohighlevel_locationid": location_id}
+    ) or 0
+    limit = max(BULK_DELETE_LIMIT, int(total * 0.02))
+    cache.set_value(key, limit, expires_in_sec=BULK_DELETE_WINDOW)
+    return limit
+
+
+def _bulk_delete_guard(location_id: str) -> bool:
+    """Stop a mass deletion in Frappe from wiping GoHighLevel."""
+    key = f"ghl:delete-count:{location_id}"
+    cache = frappe.cache()
+    count = cache.incrby(key, 1)
+    if count == 1:
+        cache.expire(key, BULK_DELETE_WINDOW)
+
+    limit = _delete_limit(location_id)
+    if count <= limit:
+        return True
+
+    if count == limit + 1:
+        from . import sync_log
+
+        sync_log.log(
+            "Outbound", "Skipped", "ContactDelete", None, None,
+            f"{count} contacts were deleted in {BULK_DELETE_WINDOW // 60} minutes "
+            f"(limit for this location: {limit}). Deletions are no longer sent to "
+            "GoHighLevel. Set Sync Direction to 'GHL to Frappe' if this was intended.",
+            location_id=location_id,
+        )
+    return False
+
+
 def on_trash(doc, method=None):
     if _skip(doc):
         return
@@ -85,6 +133,17 @@ def on_trash(doc, method=None):
     location_id = doc.get(SYNC_FIELD)
     if not ghl_id or not location_id:
         return
+
+    from . import service
+
+    settings = service.get_settings(location_id, require_enabled=False)
+    if not settings or not service.allows_outbound(settings):
+        # Frappe is not allowed to write to this location: deleting here must
+        # never delete there.
+        return
+    if not _bulk_delete_guard(location_id):
+        return
+
     try:
         frappe.enqueue(
             "gohighlevel_app.service.delete_by_id",

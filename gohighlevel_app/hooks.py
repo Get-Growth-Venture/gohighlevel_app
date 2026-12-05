@@ -24,6 +24,7 @@ doc_events = {
 scheduler_events = {
     "daily_long": [
         "gohighlevel_app.service.pull_all",
+        "gohighlevel_app.service.reconcile_all_deletions",
     ],
     "weekly": [
         "gohighlevel_app.service.prune_sync_log",

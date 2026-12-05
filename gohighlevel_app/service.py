@@ -15,6 +15,7 @@ import frappe
 from . import mapper, sync_log
 from .client import GHLAPIError, GHLClient
 from .constants import (
+    BULK_DELETE_LIMIT,
     DEFAULT_CONFLICT_POLICY,
     DEFAULT_SYNC_DIRECTION,
     SHARED_FIELDS,
@@ -180,11 +181,23 @@ def _sync_channels(doc, contact: dict) -> bool:
             doc.set("email_ids", rows)
             changed = True
 
+    # Frappe recomputes Contact.phone from the phone_nos child table on every
+    # save (Contact.validate -> set_primary("phone")), so writing the field
+    # alone is silently undone. The child table is the real home of a number.
     phone = contact.get("phone")
-    if phone and mapper.normalize("phone", doc.get("phone")) != mapper.normalize("phone", phone):
-        doc.phone = phone
-        doc.set("phone_nos", [{"phone": phone, "is_primary_phone": 1}])
-        changed = True
+    if phone:
+        existing = [row.phone for row in (doc.get("phone_nos") or []) if row.phone]
+        known = {mapper.normalize("phone", value) for value in existing}
+        if mapper.normalize("phone", phone) not in known:
+            rows = [{"phone": phone, "is_primary_phone": 1, "is_primary_mobile_no": 1}]
+            rows += [
+                {"phone": value}
+                for value in existing
+                if mapper.normalize("phone", value) != mapper.normalize("phone", phone)
+            ]
+            doc.set("phone_nos", rows)
+            doc.phone = phone
+            changed = True
 
     return changed
 
@@ -267,6 +280,12 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
     incoming = mapper.ghl_to_contact(contact)
     incoming_address = mapper.ghl_to_address(contact)
     incoming_dt = mapper.parse_ghl_datetime(contact.get("dateUpdated"))
+
+    if not any(incoming.get(field) for field in SHARED_FIELDS) and not incoming_address:
+        # Nothing but an id arrived. Writing now would erase what we already
+        # know about this contact, so treat it as a no-op instead.
+        sync_log.log("Inbound", "Skipped", event, ghl_id, None, "Payload carried no field values", contact)
+        return {"status": "skipped", "reason": "empty payload"}
 
     name = frappe.db.get_value("Contact", {"custom_gohighlevel_contact_id": ghl_id}, "name")
 
@@ -444,8 +463,15 @@ def push_contact(docname: str) -> dict:
     if not payload:
         return {"status": "skipped", "reason": "nothing to send"}
 
-    client = client_for(location_id)
     ghl_id = doc.get("custom_gohighlevel_contact_id")
+    current_hash = _canonical_hash({**{f: doc.get(f) for f in CONTACT_SHARED}, **_address_values(doc)})
+
+    # Saving a record that only touched fields GoHighLevel does not own (a
+    # customer link, a status) must not produce an API call.
+    if ghl_id and doc.get("custom_ghl_sync_hash") == current_hash:
+        return {"status": "skipped", "reason": "nothing changed"}
+
+    client = client_for(location_id)
 
     try:
         if ghl_id:
@@ -457,16 +483,24 @@ def push_contact(docname: str) -> dict:
                 frappe.db.set_value("Contact", docname, "custom_gohighlevel_contact_id", ghl_id,
                                     update_modified=False)
     except GHLAPIError as exc:
+        if ghl_id and exc.status == 404:
+            # The contact was deleted or merged in GoHighLevel. Retrying forever
+            # helps nobody: mark it and say so once.
+            frappe.db.set_value(
+                "Contact",
+                docname,
+                {"custom_ghl_deleted": 1, "custom_ghl_deleted_on": frappe.utils.now_datetime()},
+                update_modified=False,
+            )
+            sync_log.log("Outbound", "Failed", "ContactUpdate", ghl_id, docname,
+                         "No longer exists in GoHighLevel (deleted or merged there); "
+                         "marked as deleted here. Re-link it if it should still sync.", payload)
+            return {"status": "skipped", "reason": "gone upstream"}
         sync_log.log("Outbound", "Failed", "ContactUpdate", ghl_id, docname, str(exc), payload)
         raise
 
-    frappe.db.set_value(
-        "Contact",
-        docname,
-        "custom_ghl_sync_hash",
-        _canonical_hash({**{f: doc.get(f) for f in CONTACT_SHARED}, **_address_values(doc)}),
-        update_modified=False,
-    )
+    frappe.db.set_value("Contact", docname, "custom_ghl_sync_hash", current_hash,
+                        update_modified=False)
     sync_log.log("Outbound", "Success", "ContactUpdate", ghl_id, docname, "Pushed to GoHighLevel", payload)
     return {"status": "pushed", "ghl_id": ghl_id}
 
@@ -543,7 +577,7 @@ def pull_location(location_id: str, event: str = "ScheduledPull", limit: int | N
     try:
         return _pull_location(location_id, settings, event, limit)
     finally:
-        cache.delete(lock_key)
+        cache.delete_value(lock_key)
 
 
 def _pull_location(location_id: str, settings: dict, event: str, limit: int | None) -> dict:
@@ -564,6 +598,18 @@ def _pull_location(location_id: str, settings: dict, event: str, limit: int | No
     for index, contact in enumerate(contacts):
         if limit and index >= limit:
             break
+
+        # The list endpoint lower-cases names and drops fields it considers
+        # optional, while the detail endpoint returns them as the user typed
+        # them. For a contact we have never seen, pay for one extra request so
+        # the record is born correct instead of being patched forever.
+        if not frappe.db.exists("Contact", {"custom_gohighlevel_contact_id": contact.get("id")}):
+            try:
+                detail = client.get_contact(contact.get("id"))
+                contact = detail.get("contact", detail) if isinstance(detail, dict) else contact
+            except Exception:
+                pass  # fall back to the list payload; the pull must not stop
+
         try:
             result = upsert_from_ghl(contact, location_id, event=event, quiet=True)
             status = result.get("status")
@@ -593,6 +639,97 @@ def _pull_location(location_id: str, settings: dict, event: str, limit: int | No
     return summary
 
 
+# ---------------------------------------------------------------------------
+# Deletions that never arrive as an event
+# ---------------------------------------------------------------------------
+def reconcile_deletions(location_id: str) -> dict:
+    """Archive contacts that vanished from GoHighLevel.
+
+    GoHighLevel's workflow triggers cover created and changed, not deleted, so a
+    deletion never reaches us as a webhook. A full id sweep does reveal it: an id
+    we had and no longer see has been deleted. Several guards keep a failed sweep
+    from being mistaken for a mass deletion.
+    """
+    settings = get_settings(location_id)
+    if not settings:
+        return {"status": "skipped", "reason": "location disabled"}
+    if not allows_inbound(settings):
+        return {"status": "skipped", "reason": "inbound disabled"}
+
+    # Never sweep while a pull is running: the pull is writing the very records
+    # this comparison would judge, and half-written state looks like deletion.
+    lock_key = f"gohighlevel_pull:{location_id}"
+    if frappe.cache().get_value(lock_key):
+        return {"status": "skipped", "reason": "a pull is running"}
+
+    client = client_for(location_id)
+    remote = set()
+    for contact in client.iter_contacts(location_id):
+        contact_id = (contact or {}).get("id")
+        if contact_id:
+            remote.add(contact_id)
+
+    local = [
+        gid
+        for gid in frappe.get_all(
+            "Contact",
+            filters={
+                "custom_custom_gohighlevel_locationid": location_id,
+                "custom_ghl_deleted": 0,
+            },
+            pluck="custom_gohighlevel_contact_id",
+            limit=0,
+        )
+        if gid
+    ]
+    if not local:
+        return {"status": "skipped", "reason": "no local contacts"}
+
+    # If the sweep returned far fewer records than we hold, pagination broke.
+    # Archiving on that basis would delete the whole mirror.
+    if len(remote) < len(local) * 0.9:
+        sync_log.log(
+            "Inbound", "Skipped", "ReconcileDeletions", None, None,
+            f"Sweep returned {len(remote)} contacts against {len(local)} local records. "
+            "Treated as an incomplete sweep, nothing archived.",
+            location_id=location_id,
+        )
+        return {"status": "skipped", "reason": "incomplete sweep"}
+
+    missing = [gid for gid in local if gid not in remote]
+    if not missing:
+        return {"status": "ok", "deleted": 0}
+
+    limit = max(BULK_DELETE_LIMIT, int(len(local) * 0.02))
+    if len(missing) > limit:
+        sync_log.log(
+            "Inbound", "Skipped", "ReconcileDeletions", None, None,
+            f"{len(missing)} contacts disappeared at once (limit for this location: {limit}). "
+            "Nothing archived; check the location by hand.",
+            location_id=location_id,
+        )
+        return {"status": "skipped", "reason": "too many at once", "missing": len(missing)}
+
+    for gid in missing:
+        mark_deleted(gid, location_id, event="ReconcileDeletions")
+
+    sync_log.log(
+        "Inbound", "Success", "ReconcileDeletions", None, None,
+        f"Archived {len(missing)} contacts that no longer exist in GoHighLevel",
+        location_id=location_id,
+    )
+    return {"status": "ok", "deleted": len(missing)}
+
+
+def reconcile_all_deletions() -> None:
+    for row in frappe.get_all(SETTINGS_DOCTYPE, filters={"enabled": 1}, fields=["location_id"], limit=0):
+        try:
+            reconcile_deletions(row["location_id"])
+            frappe.db.commit()
+        except Exception as exc:
+            frappe.logger("gohighlevel").error("Deletion reconcile failed for %s: %s", row["location_id"], exc)
+
+
 def prune_sync_log(days: int = 90) -> int:
     """Delete sync log rows older than `days`. Runs weekly."""
     cutoff = frappe.utils.add_days(frappe.utils.now_datetime(), -days)
@@ -607,8 +744,8 @@ def pull_all() -> list:
     results = []
     for row in frappe.get_all(SETTINGS_DOCTYPE, filters={"enabled": 1}, fields=["location_id"]):
         try:
-            results.append(pull_location(row.location_id))
+            results.append(pull_location(row["location_id"]))
         except Exception as exc:
-            sync_log.log("Inbound", "Failed", "ScheduledPull", None, None, f"{row.location_id}: {exc}")
-            results.append({"location_id": row.location_id, "error": str(exc)})
+            sync_log.log("Inbound", "Failed", "ScheduledPull", None, None, f"{row['location_id']}: {exc}")
+            results.append({"location_id": row["location_id"], "error": str(exc)})
     return results

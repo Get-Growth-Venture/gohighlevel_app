@@ -235,6 +235,41 @@ class TestMarketingFields(unittest.TestCase):
         )
         self.assertEqual(emails, ["a@b.com", "c@d.com"])
 
+    def test_an_empty_incoming_value_never_erases_local_data(self):
+        """A partial GHL payload must not blank a contact we already know."""
+        to_write, conflicts = mapper.resolve_conflicts(
+            {"first_name": "David", "email_id": "d@x.com", "phone": "18165550100"},
+            {"first_name": None, "email_id": "", "phone": None},
+            None,
+            None,
+            "GHL wins",
+        )
+        self.assertEqual(to_write, {})
+        self.assertEqual(conflicts, [])
+
+    def test_name_case_is_not_a_change(self):
+        self.assertTrue(mapper.values_equal("full_name", "David Cooley", "david cooley"))
+        to_write, conflicts = mapper.resolve_conflicts(
+            {"full_name": "david cooley"},
+            {"full_name": "David Cooley"},
+            None,
+            None,
+            "Latest wins",
+        )
+        self.assertEqual(to_write, {})
+        self.assertEqual(conflicts, [])
+
+    def test_a_real_change_still_wins(self):
+        to_write, conflicts = mapper.resolve_conflicts(
+            {"phone": "18165550100"},
+            {"phone": "18165559999"},
+            None,
+            None,
+            "GHL wins",
+        )
+        self.assertEqual(to_write["phone"], "18165559999")
+        self.assertEqual(len(conflicts), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

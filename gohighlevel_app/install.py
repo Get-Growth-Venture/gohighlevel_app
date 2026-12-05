@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import MODULE
-from .setup_guide import SETUP_PAGE_HTML
+from .docs import GUIDE_DOCTYPE, GUIDE_LABEL, SCOPE_HTML, SETUP_TEMPLATE
 
 CONTACT_FIELDS = [
     {
@@ -14,7 +14,7 @@ CONTACT_FIELDS = [
         "fieldtype": "Data",
         "read_only": 1,
         "no_copy": 1,
-        "search_index": 1,
+        "unique": 1,
         "insert_after": "email_id",
         "description": "Identifier of this contact in GoHighLevel. Managed by the connector.",
     },
@@ -148,37 +148,74 @@ def ensure_custom_fields() -> None:
     repair_legacy_fields()
 
 
-SETUP_PAGE_ROUTE = "ghl-setup"
-SETUP_PAGE_TITLE = "GoHighLevel real-time sync - setup guide"
+def _guide_fields() -> list:
+    """Fields for the guide page, with this site's own address baked in."""
+    setup_html = SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site)
+    return [
+        {"fieldname": "tab_setup", "fieldtype": "Tab Break", "label": "Setup guide"},
+        {"fieldname": "setup_html", "fieldtype": "HTML", "options": setup_html},
+        {"fieldname": "tab_scope", "fieldtype": "Tab Break", "label": "What syncs"},
+        {"fieldname": "scope_html", "fieldtype": "HTML", "options": SCOPE_HTML},
+    ]
 
 
-def setup_page_html() -> str:
-    return SETUP_PAGE_HTML
+def ensure_guide_page() -> None:
+    """Create a read-only page for the setup guide, next to the other pages.
 
-
-def ensure_setup_page() -> None:
-    """Publish an in-app setup guide so a customer can wire GoHighLevel alone."""
-    if frappe.db.exists("Web Page", {"route": SETUP_PAGE_ROUTE}):
-        return
+    A custom Single DocType is the only way to add a first-class item to the
+    module navigation without shipping a desk page and its JS bundle.
+    """
     try:
-        frappe.get_doc(
-            {
-                "doctype": "Web Page",
-                "title": SETUP_PAGE_TITLE,
-                "route": SETUP_PAGE_ROUTE,
-                "published": 1,
-                "main_section_html": setup_page_html(),
-            }
-        ).insert(ignore_permissions=True)
+        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
+            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
+        fields = _guide_fields()
+        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
+            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
+            doc.set("fields", fields)
+            doc.hide_toolbar = 1
+            doc.track_changes = 0
+            doc.save()
+        else:
+            frappe.get_doc(
+                {
+                    "doctype": "DocType",
+                    "name": GUIDE_DOCTYPE,
+                    "module": MODULE,
+                    "custom": 1,
+                    "issingle": 1,
+                    "istable": 0,
+                    "editable_grid": 1,
+                    "allow_rename": 0,
+                    "hide_toolbar": 1,
+                    "track_changes": 0,
+                    "engine": "InnoDB",
+                    "fields": fields,
+                    "permissions": [
+                        {"role": "System Manager", "read": 1, "write": 1, "create": 1,
+                         "delete": 1, "export": 1, "print": 1, "email": 1,
+                         "share": 1, "report": 1}
+                    ],
+                }
+            ).insert(ignore_permissions=True)
+
+        workspace = frappe.db.get_value("Workspace", {"module": MODULE})
+        if workspace:
+            ws = frappe.get_doc("Workspace", workspace)
+            if not any(row.link_to == GUIDE_DOCTYPE for row in ws.shortcuts):
+                row = ws.append("shortcuts", {})
+                row.type = "DocType"
+                row.link_to = GUIDE_DOCTYPE
+                row.label = GUIDE_LABEL
+                row.idx = len(ws.shortcuts)
+                ws.flags.ignore_mandatory = True
+                ws.save(ignore_permissions=True)
+        frappe.db.commit()
     except Exception:
-        frappe.log_error(
-            title="gohighlevel_app: could not create setup page",
-            message=frappe.get_traceback(),
-        )
+        frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
 
 def after_install() -> None:
     ensure_custom_fields()
-    ensure_setup_page()
+    ensure_guide_page()
     frappe.db.commit()
 
