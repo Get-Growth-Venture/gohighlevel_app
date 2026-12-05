@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import frappe
 
-from .constants import MODULE
+from .constants import APP_NAME, MODULE
 from .docs import GUIDE_DOCTYPE, GUIDE_LABEL, SCOPE_HTML, SETUP_TEMPLATE
 
 CONTACT_FIELDS = [
@@ -290,36 +290,33 @@ def ensure_guide_page() -> None:
 
 
 def ensure_workspace() -> None:
-    """Put the app's three entry points in the left sidebar.
+    """Give the app a sidebar: 首页 / 地点 / 同步日志 / 使用指南.
 
-    A desk sidebar lists a workspace's ``links``; ``shortcuts`` render as cards
-    on the workspace page. Frappe validates a Workspace harder than the old app
-    did (``type`` is required, and assigning child rows by dict fails), so the
-    rows are written directly.
+    Frappe 16 draws an app's sidebar from a ``Custom Sidebar`` for its module.
+    With none, it computes a base from the workspace, which surfaces the cards
+    but not the pages behind them.
     """
-    if not frappe.db.exists("DocType", "Workspace"):
+    if not frappe.db.exists("DocType", "Custom Sidebar"):
         return
-    name = "gohighlevel"
-    if not frappe.db.exists("Workspace", name):
-        return
-    frappe.db.set_value("Workspace", name, "type", "Workspace")
-    rows = [
-        ("Card Break", "GoHighLevel", None, None),
-        ("Link", "地点", "DocType", LOCATION_DOCTYPE),
-        ("Link", "同步日志", "DocType", "GoHighLevel Sync Log"),
-        ("Link", "使用指南", "DocType", GUIDE_DOCTYPE),
-    ]
-    frappe.db.sql("delete from `tabWorkspace Link` where parent = %s", (name,))
-    for index, (row_type, label, link_type, link_to) in enumerate(rows):
-        frappe.db.sql(
-            """insert into `tabWorkspace Link`
-               (name, creation, modified, owner, modified_by, docstatus, idx, type, label,
-                link_type, link_to, hidden, onboard, link_count, parent, parentfield, parenttype)
-               values (%s, now(), now(), 'Administrator', 'Administrator', 0, %s, %s, %s,
-                       %s, %s, 0, 0, 0, %s, 'links', 'Workspace')""",
-            (frappe.generate_hash(length=10), index, row_type, label,
-             link_type or "", link_to or "", name),
-        )
+
+    existing = frappe.get_all("Custom Sidebar", filters={"module": "gohighlevel"}, pluck="name")
+    if existing:
+        doc = frappe.get_doc("Custom Sidebar", existing[0])
+        doc.set("sidebar_items", [])
+    else:
+        doc = frappe.new_doc("Custom Sidebar")
+        doc.module = "gohighlevel"
+        doc.label = "GoHighLevel"
+        doc.header_icon = "cloud"
+    for row in [
+        {"label": "首页", "type": "Link", "link_type": "Workspace", "link_to": "gohighlevel", "icon": "house"},
+        {"label": "地点", "type": "Link", "link_type": "DocType", "link_to": LOCATION_DOCTYPE, "icon": "map-pin"},
+        {"label": "同步日志", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
+        {"label": "使用指南", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
+    ]:
+        doc.append("sidebar_items", row)
+    doc.flags.ignore_links = True
+    doc.save(ignore_permissions=True)
     frappe.db.commit()
     frappe.clear_cache()
 
