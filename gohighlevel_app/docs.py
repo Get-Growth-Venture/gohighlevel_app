@@ -201,6 +201,8 @@ SETUP_TEMPLATE = """<div style="max-width:860px;font-size:13px;line-height:1.7;c
       <td style="padding:7px 10px;border:1px solid #e5e7eb">The location is not enabled. Tick <b>Enabled</b> and GoHighLevel will retry</td></tr>
   <tr><td style="padding:7px 10px;border:1px solid #e5e7eb">Contact arrives, one field unchanged</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">That field belongs to the other system, or the conflict policy kept the local value</td></tr>
+  <tr><td style="padding:7px 10px;border:1px solid #e5e7eb">Deleting a location is refused, or contacts vanish with it</td>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">Never use the plain Delete. Use <b>Detach and delete</b>: it clears the link on every contact first, then removes the location, and the contacts stay</td></tr>
   <tr><td style="padding:7px 10px;border:1px solid #e5e7eb">Changes here never reach GoHighLevel</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">Sync Direction is set to <b>GHL to Frappe</b> on the location record</td></tr>
 </table>

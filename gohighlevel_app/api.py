@@ -260,3 +260,34 @@ def retry_failed_log(log_name: str) -> dict:
     if not contact:
         frappe.throw("Contact no longer exists in GoHighLevel")
     return service.upsert_from_ghl(contact, row.location_id, event="ManualRetry")
+
+
+@frappe.whitelist()
+def detach_and_delete(location_id: str) -> dict:
+    """Clear every link to a location, then delete it.
+
+    The plain Delete button either refuses (links exist) or cascades and removes
+    the contacts. This does the only safe middle: detach, then delete.
+    """
+    frappe.only_for(("System Manager",))
+    if not frappe.db.exists(SETTINGS_DOCTYPE, location_id):
+        frappe.throw(f"Unknown location {location_id}")
+
+    detached = frappe.db.sql(
+        """update `tabContact` set custom_custom_gohighlevel_locationid = NULL
+           where custom_custom_gohighlevel_locationid = %s""",
+        (location_id,),
+    )
+    frappe.db.commit()
+
+    frappe.flags.ghl_detach_on_delete = True
+    try:
+        # links are gone by now, so a plain delete is safe
+        frappe.delete_doc(SETTINGS_DOCTYPE, location_id, force=True,
+                          ignore_permissions=True)
+        frappe.db.commit()
+    finally:
+        frappe.flags.ghl_detach_on_delete = False
+
+    frappe.clear_cache(doctype="Contact")
+    return {"ok": True, "detached_contacts": int(detached or 0), "deleted": location_id}

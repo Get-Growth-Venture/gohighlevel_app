@@ -12,6 +12,8 @@ frappe.ui.form.on("GoHighLevel Set", {
 		if (frm.doc.enabled) {
 			frm.add_custom_button(__("Sync contacts now"), () => sync_now(frm));
 		}
+
+		frm.add_custom_button(__("Detach and delete"), () => detach_and_delete(frm));
 	},
 });
 
@@ -101,4 +103,27 @@ function show_webhook_guide(frm) {
 				</div>
 			</div>`,
 	});
+}
+
+function detach_and_delete(frm) {
+	frappe.confirm(
+		__(
+			"This clears the GoHighLevel location from every contact, then deletes this record. Contacts stay. The link to GoHighLevel is gone for good."
+		),
+		() => {
+			frappe.call({
+				method: "gohighlevel_app.api.detach_and_delete",
+				args: { location_id: frm.doc.name },
+				freeze: true,
+				callback: (r) => {
+					const n = (r.message || {}).detached_contacts || 0;
+					frappe.show_alert({
+						message: __("{0} contacts detached, location deleted.", [n]),
+						indicator: "orange",
+					});
+					frappe.set_route("List", "GoHighLevel Set");
+				},
+			});
+		}
+	);
 }
