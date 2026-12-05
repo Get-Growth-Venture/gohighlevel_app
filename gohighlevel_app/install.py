@@ -354,3 +354,56 @@ def ensure_assets_link() -> None:
     except Exception:
         frappe.log_error(title="gohighlevel_app: assets link", message=frappe.get_traceback())
 
+
+def align_module_name() -> None:
+    """Make the module name everywhere match ``modules.txt``.
+
+    A site that ran the previous version keeps a Module Def spelled
+    ``Gohighlevel``; this app ships ``gohighlevel``. The desk matches module
+    names exactly, so a mismatch drops the app's pages into whichever sidebar
+    it fell back to (usually Accounts).
+    """
+    try:
+        rows = frappe.get_all("Module Def", filters={"app_name": APP_NAME}, fields=["name"])
+        names = [row["name"] for row in rows]
+        if MODULE not in names:
+            if names:
+                frappe.db.sql(
+                    "update `tabModule Def` set name=%s, module_name=%s where name=%s",
+                    (MODULE, MODULE, names[0]),
+                )
+            else:
+                frappe.get_doc(
+                    {"doctype": "Module Def", "module_name": MODULE, "app_name": APP_NAME}
+                ).insert(ignore_permissions=True)
+
+        for doctype in frappe.get_all(
+            "DocType", filters={"name": ["in", ["GoHighLevel Set", "GoHighLevel Sync Log", GUIDE_DOCTYPE]]},
+            pluck="name",
+        ):
+            frappe.db.set_value("DocType", doctype, "module", MODULE)
+        for workspace in frappe.get_all("Workspace", filters={"name": "gohighlevel"}, pluck="name"):
+            frappe.db.set_value("Workspace", workspace, "module", MODULE)
+        if frappe.db.exists("DocType", "Custom Sidebar"):
+            for row in frappe.get_all("Custom Sidebar", filters={"module": ["like", "%ighlevel%"]}, pluck="name"):
+                frappe.db.set_value("Custom Sidebar", row, "module", MODULE)
+        frappe.db.commit()
+        frappe.clear_cache()
+    except Exception:
+        frappe.log_error(title="gohighlevel_app: align module name", message=frappe.get_traceback())
+
+
+def after_migrate() -> None:
+    """Self-heal the database-level setup after any ``bench migrate``.
+
+    The pieces here are not code: custom fields, the guide page, the sidebar and
+    the assets link. A site that only runs ``bench update`` must end up in the
+    same state as a fresh install, otherwise every site needs hand work.
+    """
+    align_module_name()
+    repair_legacy_fields()
+    ensure_custom_fields()
+    ensure_workspace()
+    ensure_assets_link()
+    frappe.db.commit()
+
