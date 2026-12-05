@@ -319,9 +319,20 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
     doc.flags.ignore_ghl_sync = True
     if contact_values:
         doc.update(contact_values)
+
+    # A contact restored from a site that ran the previous version still points
+    # at a location id that no longer exists (or at a placeholder created at
+    # install time). GHL just told us where it really belongs, so take that.
+    relinked = doc.get("custom_custom_gohighlevel_locationid") != location_id
+    if relinked:
+        doc.custom_custom_gohighlevel_locationid = location_id
+    origin_missing = not doc.get("custom_ghl_sync_origin")
+    if origin_missing:
+        doc.custom_ghl_sync_origin = "GHL"
+
     channels_changed = _sync_channels(doc, contact)
     changed = False
-    if contact_values or channels_changed:
+    if contact_values or channels_changed or relinked or origin_missing:
         doc.save(ignore_permissions=True)
         changed = True
 
