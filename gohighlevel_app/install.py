@@ -110,12 +110,29 @@ ADDRESS_FIELDS = [
 
 
 def _ensure_field(doctype: str, definition: dict) -> None:
-    name = f"{doctype}-{definition['fieldname']}"
-    if frappe.db.exists("Custom Field", name):
+    """Create the field, or reuse one that is already there.
+
+    Sites migrated from the previous version of this app already carry some of
+    these fields under a different Custom Field name (``Address-custom_locationid``
+    holds ``locationid``). Frappe refuses a second field with the same
+    fieldname, so reuse what exists instead of creating a twin.
+    """
+    fieldname = definition["fieldname"]
+
+    existing = frappe.db.get_value("Custom Field", {"dt": doctype, "fieldname": fieldname}, "name")
+    if existing:
+        for prop in ("fieldtype", "options", "label"):
+            if prop in definition and (frappe.db.get_value("Custom Field", existing, prop) or None) != definition[prop]:
+                frappe.db.set_value("Custom Field", existing, prop, definition[prop])
+        frappe.clear_cache(doctype=doctype)
         return
+
+    if any(field.fieldname == fieldname for field in frappe.get_meta(doctype).fields):
+        return  # a standard field already provides it
+
     payload = dict(definition)
     payload.update({"doctype": "Custom Field", "dt": doctype, "module": MODULE})
-    payload.setdefault("fieldname", definition["fieldname"])
+    payload.setdefault("fieldname", fieldname)
     frappe.get_doc(payload).insert(ignore_permissions=True)
 
 
@@ -141,6 +158,10 @@ def repair_legacy_fields() -> None:
 
 
 def ensure_custom_fields() -> None:
+    # Must run first: saving any Custom Field on Contact revalidates every
+    # field on Contact, and the legacy link still points at a DocType that no
+    # longer exists.
+    repair_legacy_fields()
     for definition in CONTACT_FIELDS:
         _ensure_field("Contact", definition)
     for definition in ADDRESS_FIELDS:
