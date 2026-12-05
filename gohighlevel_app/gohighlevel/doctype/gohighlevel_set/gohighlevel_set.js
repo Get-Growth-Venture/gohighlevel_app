@@ -13,8 +13,8 @@ frappe.ui.form.on("GoHighLevel Set", {
 			frm.add_custom_button(__("Sync contacts now"), () => sync_now(frm));
 		}
 
-		frm.add_custom_button(__("Delete (keep contacts)"), () => detach_and_delete(frm));
-		frm.add_custom_button(__("Delete with synced contacts"), () => purge_location(frm));
+		frm.add_custom_button(__("Delete (keep synced contacts)"), () => detach_and_delete(frm));
+		frm.add_custom_button(__("Delete with synced data"), () => purge_location(frm));
 	},
 });
 

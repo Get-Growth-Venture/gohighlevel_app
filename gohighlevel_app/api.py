@@ -322,9 +322,20 @@ def _purge_location(location_id: str) -> dict:
 
     contacts = frappe.get_all(
         "Contact",
-        filters={"custom_custom_gohighlevel_locationid": location_id},
+        filters={
+            "custom_custom_gohighlevel_locationid": location_id,
+            "custom_ghl_sync_origin": "GHL",
+        },
         pluck="name",
         limit=0,
+    )
+    # Records that were created in this ERP and merely linked to GoHighLevel
+    # stay: the connection did not bring them in, so removing it must not
+    # remove them.
+    kept = frappe.db.count(
+        "Contact",
+        {"custom_custom_gohighlevel_locationid": location_id,
+         "custom_ghl_sync_origin": ["!=", "GHL"]},
     )
     deleted_contacts = 0
     for index, name in enumerate(contacts):
@@ -351,6 +362,13 @@ def _purge_location(location_id: str) -> dict:
             pass
     frappe.db.commit()
 
+    frappe.db.sql(
+        """update `tabContact` set custom_custom_gohighlevel_locationid = NULL
+           where custom_custom_gohighlevel_locationid = %s""",
+        (location_id,),
+    )
+    frappe.db.commit()
+
     frappe.flags.ghl_detach_on_delete = True
     try:
         frappe.delete_doc(SETTINGS_DOCTYPE, location_id, force=True, ignore_permissions=True)
@@ -359,7 +377,8 @@ def _purge_location(location_id: str) -> dict:
         frappe.flags.ghl_detach_on_delete = False
 
     sync_log.log("System", "Success", "PurgeLocation", None, None,
-                 f"Deleted location {location_id}: {deleted_contacts} contacts, "
-                 f"{len(addresses)} addresses", location_id=location_id)
+                 f"Deleted location {location_id}: {deleted_contacts} contacts created by the sync, "
+                 f"{len(addresses)} addresses, {kept} ERP contacts detached", location_id=location_id)
     frappe.clear_cache(doctype="Contact")
-    return {"deleted_contacts": deleted_contacts, "deleted_addresses": len(addresses)}
+    return {"deleted_contacts": deleted_contacts, "deleted_addresses": len(addresses),
+            "detached_contacts": int(kept)}

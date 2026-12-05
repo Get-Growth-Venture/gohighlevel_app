@@ -366,6 +366,9 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
 def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, event, quiet, contact=None) -> dict:
     values = dict(incoming)
     values["custom_custom_gohighlevel_locationid"] = location_id
+    # Provenance: this record exists because GoHighLevel has it. Deleting the
+    # location may remove it; a record created here may not.
+    values["custom_ghl_sync_origin"] = "GHL"
     if not values.get("first_name") and not values.get("last_name"):
         first, last = _split_name(values.get("full_name"))
         values.setdefault("first_name", first)
@@ -480,6 +483,10 @@ def push_contact(docname: str) -> dict:
             result = client.create_contact({**payload, "locationId": location_id})
             ghl_id = result.get("id")
             if ghl_id:
+                # Provenance: this record was created here and only borrowed a
+                # GHL id. Deleting the location must not delete it.
+                if not doc.get("custom_ghl_sync_origin"):
+                    frappe.db.set_value("Contact", docname, "custom_ghl_sync_origin", "ERP")
                 frappe.db.set_value("Contact", docname, "custom_gohighlevel_contact_id", ghl_id,
                                     update_modified=False)
     except GHLAPIError as exc:
