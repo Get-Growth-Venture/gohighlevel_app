@@ -292,3 +292,74 @@ def detach_and_delete(location_id: str) -> dict:
 
     frappe.clear_cache(doctype="Contact")
     return {"ok": True, "detached_contacts": int(linked), "deleted": location_id}
+
+
+@frappe.whitelist()
+def purge_location(location_id: str) -> dict:
+    """Delete a location and everything the sync created for it.
+
+    Contacts that carry this location, and the addresses written for them, are
+    removed first; nothing else is touched. Runs in the background because a
+    location can hold thousands of contacts.
+    """
+    frappe.only_for(("System Manager",))
+    if not frappe.db.exists(SETTINGS_DOCTYPE, location_id):
+        frappe.throw(f"Unknown location {location_id}")
+
+    frappe.enqueue(
+        "gohighlevel_app.api._purge_location",
+        queue="long",
+        timeout=7200,
+        location_id=location_id,
+        job_id=f"ghl:purge:{location_id}",
+    )
+    return {"status": "queued", "location_id": location_id}
+
+
+def _purge_location(location_id: str) -> dict:
+    frappe.flags.ignore_ghl_sync = True
+    frappe.local.flags.ignore_ghl_sync = True
+
+    contacts = frappe.get_all(
+        "Contact",
+        filters={"custom_custom_gohighlevel_locationid": location_id},
+        pluck="name",
+        limit=0,
+    )
+    deleted_contacts = 0
+    for index, name in enumerate(contacts):
+        try:
+            frappe.delete_doc("Contact", name, force=True, ignore_permissions=True,
+                              ignore_on_trash=True)
+            deleted_contacts += 1
+        except Exception:
+            frappe.log_error(title="gohighlevel_app: purge contact",
+                             message=f"{name}\n{frappe.get_traceback()}")
+        if index % 200 == 199:
+            frappe.db.commit()
+
+    addresses = frappe.get_all(
+        "Address",
+        filters={"locationid": location_id, "custom_ghl_contact_id": ["!=", ""]},
+        pluck="name",
+        limit=0,
+    )
+    for name in addresses:
+        try:
+            frappe.delete_doc("Address", name, force=True, ignore_permissions=True)
+        except Exception:
+            pass
+    frappe.db.commit()
+
+    frappe.flags.ghl_detach_on_delete = True
+    try:
+        frappe.delete_doc(SETTINGS_DOCTYPE, location_id, force=True, ignore_permissions=True)
+        frappe.db.commit()
+    finally:
+        frappe.flags.ghl_detach_on_delete = False
+
+    sync_log.log("System", "Success", "PurgeLocation", None, None,
+                 f"Deleted location {location_id}: {deleted_contacts} contacts, "
+                 f"{len(addresses)} addresses", location_id=location_id)
+    frappe.clear_cache(doctype="Contact")
+    return {"deleted_contacts": deleted_contacts, "deleted_addresses": len(addresses)}

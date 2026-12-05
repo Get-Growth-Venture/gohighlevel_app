@@ -35,6 +35,7 @@ scheduler_events = {
 # Installation
 # ---------------------------------------------------------------------------
 after_install = "gohighlevel_app.install.after_install"
+before_uninstall = "gohighlevel_app.uninstall.before_uninstall"
 
 # No fixtures. Custom fields are created by gohighlevel_app.install so that the
 # app never rewrites unrelated Custom Field records on migrate.

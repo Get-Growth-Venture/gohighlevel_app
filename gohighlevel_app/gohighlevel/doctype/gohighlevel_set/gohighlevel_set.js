@@ -13,7 +13,8 @@ frappe.ui.form.on("GoHighLevel Set", {
 			frm.add_custom_button(__("Sync contacts now"), () => sync_now(frm));
 		}
 
-		frm.add_custom_button(__("Detach and delete"), () => detach_and_delete(frm));
+		frm.add_custom_button(__("Delete (keep contacts)"), () => detach_and_delete(frm));
+		frm.add_custom_button(__("Delete with synced contacts"), () => purge_location(frm));
 	},
 });
 
@@ -124,6 +125,35 @@ function detach_and_delete(frm) {
 					frappe.set_route("List", "GoHighLevel Set");
 				},
 			});
+		}
+	);
+}
+
+function purge_location(frm) {
+	frappe.confirm(
+		__(
+			"This deletes the location AND every contact the sync created for it, returning the site to the state before the connection. Contacts created in this ERP are untouched. It cannot be undone."
+		),
+		() => {
+			frappe.confirm(
+				__("Last check: {0}. Delete them?", [
+					__("all contacts that came from this GoHighLevel location"),
+				]),
+				() => {
+					frappe.call({
+						method: "gohighlevel_app.api.purge_location",
+						args: { location_id: frm.doc.name },
+						freeze: true,
+						callback: () => {
+							frappe.show_alert({
+								message: __("Deletion queued. Watch GoHighLevel Sync Log."),
+								indicator: "orange",
+							});
+							frappe.set_route("List", "GoHighLevel Set");
+						},
+					});
+				}
+			);
 		}
 	);
 }
