@@ -40,3 +40,14 @@ before_uninstall = "gohighlevel_app.uninstall.before_uninstall"
 # No fixtures. Custom fields are created by gohighlevel_app.install so that the
 # app never rewrites unrelated Custom Field records on migrate.
 fixtures = []
+
+# Desk home ("/apps") is built from this list: an app without an entry has no
+# tile there. Frappe core does not fall back to the installed app list.
+add_to_apps_screen = [
+    {
+        "name": "gohighlevel_app",
+        "logo": "/assets/gohighlevel_app/images/logo.svg",
+        "title": "GoHighLevel",
+        "route": "/app/gohighlevel-set",
+    }
+]
