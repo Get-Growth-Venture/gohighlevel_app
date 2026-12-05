@@ -1,7 +1,7 @@
 """Shared constants for the GoHighLevel <-> Frappe connector."""
 
 APP_NAME = "gohighlevel_app"
-MODULE = "Gohighlevel"
+MODULE = "gohighlevel"
 
 # ---------------------------------------------------------------------------
 # Field ownership
