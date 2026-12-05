@@ -337,8 +337,23 @@ def _purge_location(location_id: str) -> dict:
         {"custom_custom_gohighlevel_locationid": location_id,
          "custom_ghl_sync_origin": ["!=", "GHL"]},
     )
+    # A contact that some other document already points at (an address, a
+    # project, an invoice) must not disappear underneath it: skip it and say so
+    # instead of deleting and leaving a dangling link behind.
+    referenced = {
+        row[0]
+        for row in frappe.db.sql(
+            """select distinct link_name from `tabDynamic Link`
+               where link_doctype = 'Contact' and ifnull(link_name, '') != ''"""
+        )
+    }
+
     deleted_contacts = 0
+    skipped_contacts = 0
     for index, name in enumerate(contacts):
+        if name in referenced:
+            skipped_contacts += 1
+            continue
         try:
             frappe.delete_doc("Contact", name, force=True, ignore_permissions=True,
                               ignore_on_trash=True)
@@ -378,7 +393,9 @@ def _purge_location(location_id: str) -> dict:
 
     sync_log.log("System", "Success", "PurgeLocation", None, None,
                  f"Deleted location {location_id}: {deleted_contacts} contacts created by the sync, "
-                 f"{len(addresses)} addresses, {kept} ERP contacts detached", location_id=location_id)
+                 f"{len(addresses)} addresses, {kept} ERP contacts detached, "
+                 f"{skipped_contacts} contacts kept because other records use them",
+                 location_id=location_id)
     frappe.clear_cache(doctype="Contact")
     return {"deleted_contacts": deleted_contacts, "deleted_addresses": len(addresses),
-            "detached_contacts": int(kept)}
+            "detached_contacts": int(kept), "kept_in_use": skipped_contacts}
