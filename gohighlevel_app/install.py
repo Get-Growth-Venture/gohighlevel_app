@@ -288,8 +288,45 @@ def ensure_guide_page() -> None:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
 
+
+def ensure_workspace() -> None:
+    """Put the app's three entry points in the left sidebar.
+
+    A desk sidebar lists a workspace's ``links``; ``shortcuts`` render as cards
+    on the workspace page. Frappe validates a Workspace harder than the old app
+    did (``type`` is required, and assigning child rows by dict fails), so the
+    rows are written directly.
+    """
+    if not frappe.db.exists("DocType", "Workspace"):
+        return
+    name = "gohighlevel"
+    if not frappe.db.exists("Workspace", name):
+        return
+    frappe.db.set_value("Workspace", name, "type", "Workspace")
+    rows = [
+        ("Card Break", "GoHighLevel", None, None),
+        ("Link", "地点", "DocType", LOCATION_DOCTYPE),
+        ("Link", "同步日志", "DocType", "GoHighLevel Sync Log"),
+        ("Link", "使用指南", "DocType", GUIDE_DOCTYPE),
+    ]
+    frappe.db.sql("delete from `tabWorkspace Link` where parent = %s", (name,))
+    for index, (row_type, label, link_type, link_to) in enumerate(rows):
+        frappe.db.sql(
+            """insert into `tabWorkspace Link`
+               (name, creation, modified, owner, modified_by, docstatus, idx, type, label,
+                link_type, link_to, hidden, onboard, link_count, parent, parentfield, parenttype)
+               values (%s, now(), now(), 'Administrator', 'Administrator', 0, %s, %s, %s,
+                       %s, %s, 0, 0, 0, %s, 'links', 'Workspace')""",
+            (frappe.generate_hash(length=10), index, row_type, label,
+             link_type or "", link_to or "", name),
+        )
+    frappe.db.commit()
+    frappe.clear_cache()
+
+
 def after_install() -> None:
     ensure_custom_fields()
     ensure_guide_page()
+    ensure_workspace()
     frappe.db.commit()
 
