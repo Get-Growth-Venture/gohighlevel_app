@@ -157,16 +157,69 @@ def repair_legacy_fields() -> None:
         frappe.clear_cache(doctype="Contact")
 
 
+
+def adopt_orphan_locations() -> list:
+    """Give old location ids a record so they stop failing validation.
+
+    The previous app left ``custom_custom_gohighlevel_locationid`` values on
+    contacts after it was uninstalled. Nothing points at them, so saving any
+    contact (or creating a Custom Field) fails the link check. A disabled
+    placeholder keeps the binding: connect that location later by filling in
+    its token.
+    """
+    if not frappe.db.exists("DocType", LOCATION_DOCTYPE):
+        return []
+    values = [
+        row[0]
+        for row in frappe.db.sql(
+            f"""select distinct `custom_custom_gohighlevel_locationid` from `tabContact`
+                where ifnull(`custom_custom_gohighlevel_locationid`, '') != ''"""
+        )
+    ]
+    created = []
+    for value in values:
+        if not value or frappe.db.exists(LOCATION_DOCTYPE, value):
+            continue
+        try:
+            doc = frappe.get_doc(
+                {
+                    "doctype": LOCATION_DOCTYPE,
+                    "location_id": value,
+                    "location_name": f"Legacy location {value[:6]}",
+                    "enabled": 0,
+                }
+            )
+            doc.flags.ignore_ghl_sync = True
+            doc.insert(ignore_permissions=True)
+            created.append(value)
+        except Exception:
+            frappe.log_error(title="gohighlevel_app: adopt legacy location",
+                             message=f"{value}\n{frappe.get_traceback()}")
+    if created:
+        frappe.db.commit()
+    return created
+
+
+def _create_field_safely(doctype: str, definition: dict) -> None:
+    """One odd legacy field must never block the whole install."""
+    try:
+        _ensure_field(doctype, definition)
+    except Exception:
+        frappe.log_error(title=f"gohighlevel_app: field {doctype}.{definition['fieldname']}",
+                         message=frappe.get_traceback())
+        frappe.clear_messages()
+
+
 def ensure_custom_fields() -> None:
     # Must run first: saving any Custom Field on Contact revalidates every
     # field on Contact, and the legacy link still points at a DocType that no
     # longer exists.
     repair_legacy_fields()
+    adopt_orphan_locations()
     for definition in CONTACT_FIELDS:
-        _ensure_field("Contact", definition)
+        _create_field_safely("Contact", definition)
     for definition in ADDRESS_FIELDS:
-        _ensure_field("Address", definition)
-    repair_legacy_fields()
+        _create_field_safely("Address", definition)
 
 
 def _guide_fields() -> list:
