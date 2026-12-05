@@ -273,7 +273,8 @@ def detach_and_delete(location_id: str) -> dict:
     if not frappe.db.exists(SETTINGS_DOCTYPE, location_id):
         frappe.throw(f"Unknown location {location_id}")
 
-    detached = frappe.db.sql(
+    linked = frappe.db.count("Contact", {"custom_custom_gohighlevel_locationid": location_id})
+    frappe.db.sql(
         """update `tabContact` set custom_custom_gohighlevel_locationid = NULL
            where custom_custom_gohighlevel_locationid = %s""",
         (location_id,),
@@ -290,4 +291,4 @@ def detach_and_delete(location_id: str) -> dict:
         frappe.flags.ghl_detach_on_delete = False
 
     frappe.clear_cache(doctype="Contact")
-    return {"ok": True, "detached_contacts": int(detached or 0), "deleted": location_id}
+    return {"ok": True, "detached_contacts": int(linked), "deleted": location_id}
