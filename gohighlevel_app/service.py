@@ -587,7 +587,9 @@ def pull_location(location_id: str, event: str = "ScheduledPull", limit: int | N
     # contacts and fight over the same primary keys.
     lock_key = f"gohighlevel_pull:{location_id}"
     cache = frappe.cache()
-    if not cache.set(lock_key, "1", ex=3600, nx=True):
+        # 15 minutes, not an hour: a restart in the middle of a pull leaves the lock
+    # behind, and an hour of "already running" is a long time to wait out.
+    if not cache.set(lock_key, "1", ex=900, nx=True):
         sync_log.log("Inbound", "Skipped", event, None, None,
                      "A pull for this location is already running", location_id=location_id)
         return {"status": "skipped", "reason": "already running"}
