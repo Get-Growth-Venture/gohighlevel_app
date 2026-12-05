@@ -325,5 +325,32 @@ def after_install() -> None:
     ensure_custom_fields()
     ensure_guide_page()
     ensure_workspace()
+    ensure_assets_link()
     frappe.db.commit()
+
+
+
+def ensure_assets_link() -> None:
+    """Symlink this app's public/ into sites/assets so its logo is served.
+
+    Frappe links an app's assets at install time; an app that grows a public/
+    directory later never gets the link, and the desk app tile falls back to a
+    broken image.
+    """
+    try:
+        import os
+
+        sites = frappe.utils.get_sites_path()
+        target = os.path.join(sites, "assets", APP_NAME)
+        source = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "public"))
+        if not os.path.isdir(source):
+            return
+        if os.path.islink(target):
+            if os.path.realpath(target) == os.path.realpath(source):
+                return
+            os.unlink(target)
+        if not os.path.exists(target):
+            os.symlink(os.path.relpath(source, os.path.dirname(target)), target)
+    except Exception:
+        frappe.log_error(title="gohighlevel_app: assets link", message=frappe.get_traceback())
 
