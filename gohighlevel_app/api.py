@@ -55,6 +55,11 @@ def _log_paused_once(event, contact_id, payload) -> None:
                  payload)
 
 
+def _normalise_key(value) -> str:
+    """Keys are hex: case and stray spaces must not decide whether a call works."""
+    return str(value or "").strip().lower()
+
+
 def _supplied_key(payload: dict) -> str:
     return (
         frappe.request.args.get("key")
@@ -75,13 +80,13 @@ def _settings_for_request(location_id: str | None, payload: dict):
         settings = service.get_settings(location_id, require_enabled=False)
         if settings:
             return settings
-    key = _supplied_key(payload)
+    key = _normalise_key(_supplied_key(payload))
     if key:
-        rows = frappe.get_all(
-            "GoHighLevel Set",
-            filters={"webhook_key": key},
-            fields=["name", "location_id", "webhook_key", "enabled"],
-            limit=1,
+        rows = frappe.db.sql(
+            """select name, location_id, webhook_key, enabled
+               from `tabGoHighLevel Set` where lower(trim(webhook_key)) = %s limit 1""",
+            (key,),
+            as_dict=True,
         )
         if rows:
             return rows[0]
@@ -97,7 +102,7 @@ def _authorised(settings, payload: dict) -> tuple[bool, str]:
     if not expected:
         return False, "webhook key not configured for this location"
 
-    if _supplied_key(payload) != expected:
+    if _normalise_key(_supplied_key(payload)) != _normalise_key(expected):
         return False, "invalid webhook key"
     return True, ""
 
