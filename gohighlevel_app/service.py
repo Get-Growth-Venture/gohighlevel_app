@@ -205,6 +205,11 @@ def _sync_channels(doc, contact: dict) -> bool:
 # ---------------------------------------------------------------------------
 # Address
 # ---------------------------------------------------------------------------
+def _normalise(text) -> str:
+    """Compare addresses the way a person would: ignore case and spacing."""
+    return " ".join((text or "").lower().split())
+
+
 def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
     """Keep the address a contact gave us, without ever losing an older one.
 
@@ -234,13 +239,10 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
 
         if current_name:
             current = frappe.get_doc("Address", current_name)
-            # Same street and number means the same address; fill any blank
-            # field on it instead of creating a second record.
-            same_place = all(
-                not values.get(field)
-                or not current.get(field)
-                or values.get(field) == current.get(field)
-                for field in ADDRESS_SHARED
+            # Same street means the same place: fill whatever detail is missing
+            # on it rather than adding a record for a corrected city spelling.
+            same_place = _normalise(values.get("address_line1")) == _normalise(
+                current.get("address_line1")
             )
             if same_place:
                 gaps = {k: v for k, v in values.items() if v and not current.get(k)}
@@ -250,14 +252,26 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
                     current.save(ignore_permissions=True)
                 return current.name
 
-            # A different address: archive the old one, keep it readable.
-            current.flags.ignore_ghl_sync = True
-            current.disabled = 1
-            current.custom_ghl_contact_id = None
-            title = current.address_title or ""
-            if "(archived)" not in title:
-                current.address_title = (title + " (archived)").strip()[:140]
-            current.save(ignore_permissions=True)
+            # A different street: keep the old record and add the new one.
+            # Unless a Customer uses it — then it is a billing address that
+            # belongs to someone else's paperwork, so it stays as it is.
+            used_elsewhere = frappe.db.exists(
+                "Dynamic Link",
+                {
+                    "parenttype": "Address",
+                    "parent": current.name,
+                    "link_doctype": ["!=", "Contact"],
+                },
+            )
+            if not used_elsewhere and not current.disabled:
+                current.flags.ignore_ghl_sync = True
+                current.disabled = 1
+                current.is_primary_address = 0
+                current.custom_ghl_contact_id = None
+                title = current.address_title or ""
+                if "(archived)" not in title:
+                    current.address_title = (title + " (archived)").strip()[:140]
+                current.save(ignore_permissions=True)
 
         address = frappe.new_doc("Address")
         address.flags.ignore_ghl_sync = True
