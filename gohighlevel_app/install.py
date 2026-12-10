@@ -252,7 +252,7 @@ def ensure_guide_page() -> None:
         page.published = 1
         page.show_title = 0
         page.content_type = "HTML"
-        page.content = html
+        page.main_section_html = html
         page.flags.ignore_permissions = True
         page.save()
         frappe.db.commit()
