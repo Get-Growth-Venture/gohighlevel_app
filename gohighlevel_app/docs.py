@@ -335,7 +335,23 @@ GUIDE_ROUTE = "gohighlevel-guide"
 GUIDE_TITLE = "Setup guide"
 
 
+GUIDE_ROUTE = "setup-guide"
+GUIDE_TITLE = "Setup guide"
+
+
 def guide_html(site: str) -> str:
-    """One page, no tabs: the setup steps and the scope table."""
+    """The guide as one published page, with two anchors instead of tabs."""
     setup = SETUP_TEMPLATE.replace("%%SITE%%", site)
-    return f'<div style="max-width:860px;padding:8px 4px">{setup}{SCOPE_HTML}</div>'
+    nav = (
+        '<div style="max-width:860px;padding:4px 4px 18px;font-size:13px;color:#6b7280">'
+        '<a href="#setup" style="color:#2563eb;text-decoration:none;margin-right:18px">Setup steps</a>'
+        '<a href="#scope" style="color:#2563eb;text-decoration:none">What syncs</a>'
+        "</div>"
+    )
+    return (
+        '<div style="max-width:900px;padding:0 4px">'
+        + nav
+        + '<div id="setup">' + setup + "</div>"
+        + '<div id="scope" style="margin-top:36px">' + SCOPE_HTML + "</div>"
+        + "</div>"
+    )

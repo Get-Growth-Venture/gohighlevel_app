@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import APP_NAME, MODULE
-from .docs import SCOPE_HTML, SETUP_TEMPLATE
+from .docs import guide_html
 
 CONTACT_FIELDS = [
     {
@@ -232,100 +232,63 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
-GUIDE_DOCTYPE = "SetupGuide"
-
-
 def ensure_guide_page() -> None:
-    """Create or refresh the setup guide page.
-
-    A Single DocType named without spaces, so its address stays readable:
-    /desk/gohighlevel/setupguide. The body lives in the doctype's own HTML
-    fields and is rewritten here whenever docs.py changes.
-    """
+    """Publish the guide as a web page: no form, no Save button, clean URL."""
     try:
-        from .docs import SCOPE_HTML, SETUP_TEMPLATE
+        from .docs import GUIDE_ROUTE, GUIDE_TITLE
 
-        fields = [
-            {
-                "fieldname": "setup_html",
-                "fieldtype": "HTML",
-                "label": "Setup guide",
-                "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
-            },
-            {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
-        ]
-        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
-            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
-            changed = False
-            for spec in fields:
-                row = next((f for f in doc.fields if f.fieldname == spec["fieldname"]), None)
-                if row is None:
-                    doc.append("fields", spec)
-                    changed = True
-                elif row.options != spec["options"]:
-                    row.options = spec["options"]
-                    changed = True
-            if changed:
-                doc.flags.ignore_permissions = True
-                doc.flags.ignore_links = True
-                doc.save()
-        else:
-            frappe.get_doc(
-                {
-                    "doctype": "DocType",
-                    "name": GUIDE_DOCTYPE,
-                    "module": MODULE,
-                    "custom": 1,
-                    "issingle": 1,
-                    "istable": 0,
-                    "editable_grid": 1,
-                    "allow_rename": 0,
-                    "hide_toolbar": 1,
-                    "track_changes": 0,
-                    "engine": "InnoDB",
-                    "fields": fields,
-                    "permissions": [
-                        {"role": "System Manager", "read": 1, "write": 1, "create": 1,
-                         "delete": 1, "export": 1, "print": 1, "email": 1,
-                         "share": 1, "report": 1}
-                    ],
-                }
-            ).insert(ignore_permissions=True)
+        html = guide_html(frappe.local.site)
+        name = frappe.db.get_value("Web Page", {"route": GUIDE_ROUTE})
+        page = frappe.get_doc("Web Page", name) if name else frappe.new_doc("Web Page")
+        page.route = GUIDE_ROUTE
+        page.title = GUIDE_TITLE
+        page.published = 1
+        page.show_title = 0
+        page.content_type = "HTML"
+        page.main_section_html = html
+        page.flags.ignore_permissions = True
+        page.save()
+        frappe.db.commit()
 
-        # remove the two earlier attempts so nothing stale is left behind
-        for legacy in ("GoHighLevel Guide",):
-            if frappe.db.exists("DocType", legacy):
-                frappe.delete_doc("DocType", legacy, force=True, ignore_permissions=True)
-        legacy_page = frappe.db.get_value("Web Page", {"route": "gohighlevel-guide"})
-        if legacy_page:
-            frappe.delete_doc("Web Page", legacy_page, force=True, ignore_permissions=True)
-
+        # earlier attempts, removed so only one page exists
+        if frappe.db.exists("DocType", "SetupGuide"):
+            frappe.delete_doc("DocType", "SetupGuide", force=True, ignore_permissions=True)
+        if frappe.db.exists("DocType", "GoHighLevel Guide"):
+            frappe.delete_doc("DocType", "GoHighLevel Guide", force=True, ignore_permissions=True)
+        stale = frappe.db.get_value("Web Page", {"route": "gohighlevel-guide"})
+        if stale:
+            frappe.delete_doc("Web Page", stale, force=True, ignore_permissions=True)
         frappe.db.commit()
     except Exception:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
 
-WORKSPACE_LINKS = [
+SIDEBAR_NAME = "GoHighLevel"
+SIDEBAR_ITEMS = [
+    {"label": "Home", "type": "Link", "link_type": "Workspace", "link_to": "gohighlevel", "icon": "home"},
     {"label": "Locations", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Set", "icon": "map-pin"},
     {"label": "Sync Log", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
-    {"label": "Setup Guide", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
+    {"label": "Setup Guide", "type": "Link", "link_type": "URL", "url": "/setup-guide", "icon": "book-open"},
 ]
 
 
 def ensure_workspace() -> None:
-    """Keep the sidebar in step with the app: three English entries, fixed URLs."""
+    """The left rail: four English entries, the guide opening as a page."""
     try:
-        name = frappe.db.get_value("Workspace", {"module": MODULE})
-        if not name:
-            return
-        ws = frappe.get_doc("Workspace", name)
-        ws.set("links", [])
-        ws.append("links", {"label": "GoHighLevel", "type": "Card Break"})
-        for row in WORKSPACE_LINKS:
-            ws.append("links", row)
-        ws.flags.ignore_links = True
-        ws.flags.ignore_mandatory = True
-        ws.save(ignore_permissions=True)
+        if frappe.db.exists("Workspace Sidebar", SIDEBAR_NAME):
+            sidebar = frappe.get_doc("Workspace Sidebar", SIDEBAR_NAME)
+        else:
+            sidebar = frappe.new_doc("Workspace Sidebar")
+            sidebar.name = SIDEBAR_NAME
+        sidebar.title = "GoHighLevel"
+        sidebar.module = MODULE
+        sidebar.header_icon = "share-2"
+        sidebar.set("items", [])
+        for row in SIDEBAR_ITEMS:
+            sidebar.append("items", row)
+        sidebar.flags.ignore_permissions = True
+        sidebar.flags.ignore_links = True
+        sidebar.save()
         frappe.db.commit()
         frappe.clear_cache()
     except Exception:
