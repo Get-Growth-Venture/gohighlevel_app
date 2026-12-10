@@ -232,7 +232,7 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
-GUIDE_DOCTYPE = "SetupGuide"
+GUIDE_DOCTYPE = "Setup Guide"
 
 
 def ensure_guide_page() -> None:
@@ -246,12 +246,14 @@ def ensure_guide_page() -> None:
         from .docs import SCOPE_HTML, SETUP_TEMPLATE
 
         fields = [
+            {"fieldname": "tab_setup", "fieldtype": "Tab Break", "label": "Setup guide"},
             {
                 "fieldname": "setup_html",
                 "fieldtype": "HTML",
                 "label": "Setup guide",
                 "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
             },
+            {"fieldname": "tab_scope", "fieldtype": "Tab Break", "label": "What syncs"},
             {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
         ]
         readonly = [{"role": "System Manager", "read": 1, "write": 0, "create": 0,
@@ -291,7 +293,7 @@ def ensure_guide_page() -> None:
             ).insert(ignore_permissions=True)
 
         # one page only: drop the two earlier attempts
-        for legacy in ("GoHighLevel Guide",):
+        for legacy in ("SetupGuide", "GoHighLevel Guide"):
             if frappe.db.exists("DocType", legacy):
                 frappe.delete_doc("DocType", legacy, force=True, ignore_permissions=True)
         stale = frappe.db.get_value("Web Page", {"route": ["in", ["gohighlevel-guide", "setup-guide"]]})
