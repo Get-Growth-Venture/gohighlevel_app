@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import APP_NAME, MODULE
-from .docs import GUIDE_ROUTE, GUIDE_TITLE, guide_html
+from .docs import SCOPE_HTML, SETUP_TEMPLATE
 
 CONTACT_FIELDS = [
     {
@@ -232,29 +232,74 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
-def ensure_guide_page() -> None:
-    """Publish the setup guide as a web page at /gohighlevel-guide.
+GUIDE_DOCTYPE = "SetupGuide"
 
-    A web page is what the sidebar wants: a clean URL, no desk form, no tabs,
-    and nothing to migrate. The text lives in docs.py so it can be edited here.
+
+def ensure_guide_page() -> None:
+    """Create or refresh the setup guide page.
+
+    A Single DocType named without spaces, so its address stays readable:
+    /desk/gohighlevel/setupguide. The body lives in the doctype's own HTML
+    fields and is rewritten here whenever docs.py changes.
     """
     try:
-        from .docs import GUIDE_ROUTE, GUIDE_TITLE, guide_html
+        from .docs import SCOPE_HTML, SETUP_TEMPLATE
 
-        html = guide_html(frappe.local.site)
-        name = frappe.db.get_value("Web Page", {"route": GUIDE_ROUTE})
-        if name:
-            page = frappe.get_doc("Web Page", name)
+        fields = [
+            {
+                "fieldname": "setup_html",
+                "fieldtype": "HTML",
+                "label": "Setup guide",
+                "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
+            },
+            {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
+        ]
+        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
+            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
+            changed = False
+            for spec in fields:
+                row = next((f for f in doc.fields if f.fieldname == spec["fieldname"]), None)
+                if row is None:
+                    doc.append("fields", spec)
+                    changed = True
+                elif row.options != spec["options"]:
+                    row.options = spec["options"]
+                    changed = True
+            if changed:
+                doc.flags.ignore_permissions = True
+                doc.flags.ignore_links = True
+                doc.save()
         else:
-            page = frappe.new_doc("Web Page")
-            page.route = GUIDE_ROUTE
-        page.title = GUIDE_TITLE
-        page.published = 1
-        page.show_title = 0
-        page.content_type = "HTML"
-        page.main_section_html = html
-        page.flags.ignore_permissions = True
-        page.save()
+            frappe.get_doc(
+                {
+                    "doctype": "DocType",
+                    "name": GUIDE_DOCTYPE,
+                    "module": MODULE,
+                    "custom": 1,
+                    "issingle": 1,
+                    "istable": 0,
+                    "editable_grid": 1,
+                    "allow_rename": 0,
+                    "hide_toolbar": 1,
+                    "track_changes": 0,
+                    "engine": "InnoDB",
+                    "fields": fields,
+                    "permissions": [
+                        {"role": "System Manager", "read": 1, "write": 1, "create": 1,
+                         "delete": 1, "export": 1, "print": 1, "email": 1,
+                         "share": 1, "report": 1}
+                    ],
+                }
+            ).insert(ignore_permissions=True)
+
+        # remove the two earlier attempts so nothing stale is left behind
+        for legacy in ("GoHighLevel Guide",):
+            if frappe.db.exists("DocType", legacy):
+                frappe.delete_doc("DocType", legacy, force=True, ignore_permissions=True)
+        legacy_page = frappe.db.get_value("Web Page", {"route": "gohighlevel-guide"})
+        if legacy_page:
+            frappe.delete_doc("Web Page", legacy_page, force=True, ignore_permissions=True)
+
         frappe.db.commit()
     except Exception:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
@@ -263,7 +308,7 @@ def ensure_guide_page() -> None:
 WORKSPACE_LINKS = [
     {"label": "Locations", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Set", "icon": "map-pin"},
     {"label": "Sync Log", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
-    {"label": "Setup Guide", "type": "Link", "link_type": "URL", "url": f"/{GUIDE_ROUTE}", "icon": "book-open"},
+    {"label": "Setup Guide", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
 ]
 
 
