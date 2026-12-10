@@ -294,7 +294,7 @@ def ensure_guide_page() -> None:
 
         # one page only: drop the two earlier attempts
         for legacy in ("SetupGuide", "GoHighLevel Guide"):
-            if frappe.db.exists("DocType", legacy):
+            if legacy != GUIDE_DOCTYPE and frappe.db.exists("DocType", legacy):
                 frappe.delete_doc("DocType", legacy, force=True, ignore_permissions=True)
         stale = frappe.db.get_value("Web Page", {"route": ["in", ["gohighlevel-guide", "setup-guide"]]})
         if stale:
@@ -303,8 +303,6 @@ def ensure_guide_page() -> None:
     except Exception:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
-
-GUIDE_DOCTYPE = "SetupGuide"
 
 
 WORKSPACE_LINKS = [
