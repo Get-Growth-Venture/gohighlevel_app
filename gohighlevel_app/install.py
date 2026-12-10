@@ -232,30 +232,69 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
+GUIDE_DOCTYPE = "SetupGuide"
+
+
 def ensure_guide_page() -> None:
-    """Publish the guide as a web page: no form, no Save button, clean URL."""
+    """Create or refresh the guide page.
+
+    A Single DocType named without spaces keeps the address readable
+    (/desk/gohighlevel/setupguide), and read-only permissions remove the Save
+    button: the page is documentation, not a record anybody edits.
+    """
     try:
-        from .docs import GUIDE_ROUTE, GUIDE_TITLE
+        from .docs import SCOPE_HTML, SETUP_TEMPLATE
 
-        html = guide_html(frappe.local.site)
-        name = frappe.db.get_value("Web Page", {"route": GUIDE_ROUTE})
-        page = frappe.get_doc("Web Page", name) if name else frappe.new_doc("Web Page")
-        page.route = GUIDE_ROUTE
-        page.title = GUIDE_TITLE
-        page.published = 1
-        page.show_title = 0
-        page.content_type = "HTML"
-        page.main_section_html = html
-        page.flags.ignore_permissions = True
-        page.save()
-        frappe.db.commit()
+        fields = [
+            {
+                "fieldname": "setup_html",
+                "fieldtype": "HTML",
+                "label": "Setup guide",
+                "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
+            },
+            {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
+        ]
+        readonly = [{"role": "System Manager", "read": 1, "write": 0, "create": 0,
+                     "delete": 0, "export": 1, "print": 1, "email": 0, "share": 1, "report": 1}]
+        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
+            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
+            changed = False
+            for spec in fields:
+                row = next((f for f in doc.fields if f.fieldname == spec["fieldname"]), None)
+                if row is None:
+                    doc.append("fields", spec)
+                    changed = True
+                elif row.options != spec["options"]:
+                    row.options = spec["options"]
+                    changed = True
+            if changed:
+                doc.flags.ignore_permissions = True
+                doc.flags.ignore_links = True
+                doc.save()
+        else:
+            frappe.get_doc(
+                {
+                    "doctype": "DocType",
+                    "name": GUIDE_DOCTYPE,
+                    "module": MODULE,
+                    "custom": 1,
+                    "issingle": 1,
+                    "istable": 0,
+                    "editable_grid": 1,
+                    "allow_rename": 0,
+                    "hide_toolbar": 1,
+                    "track_changes": 0,
+                    "engine": "InnoDB",
+                    "fields": fields,
+                    "permissions": readonly,
+                }
+            ).insert(ignore_permissions=True)
 
-        # earlier attempts, removed so only one page exists
-        if frappe.db.exists("DocType", "SetupGuide"):
-            frappe.delete_doc("DocType", "SetupGuide", force=True, ignore_permissions=True)
-        if frappe.db.exists("DocType", "GoHighLevel Guide"):
-            frappe.delete_doc("DocType", "GoHighLevel Guide", force=True, ignore_permissions=True)
-        stale = frappe.db.get_value("Web Page", {"route": "gohighlevel-guide"})
+        # one page only: drop the two earlier attempts
+        for legacy in ("GoHighLevel Guide",):
+            if frappe.db.exists("DocType", legacy):
+                frappe.delete_doc("DocType", legacy, force=True, ignore_permissions=True)
+        stale = frappe.db.get_value("Web Page", {"route": ["in", ["gohighlevel-guide", "setup-guide"]]})
         if stale:
             frappe.delete_doc("Web Page", stale, force=True, ignore_permissions=True)
         frappe.db.commit()
@@ -263,32 +302,30 @@ def ensure_guide_page() -> None:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
 
-SIDEBAR_NAME = "GoHighLevel"
-SIDEBAR_ITEMS = [
-    {"label": "Home", "type": "Link", "link_type": "Workspace", "link_to": "gohighlevel", "icon": "home"},
+GUIDE_DOCTYPE = "SetupGuide"
+
+
+WORKSPACE_LINKS = [
     {"label": "Locations", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Set", "icon": "map-pin"},
     {"label": "Sync Log", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
-    {"label": "Setup Guide", "type": "Link", "link_type": "URL", "url": "/setup-guide", "icon": "book-open"},
+    {"label": "Setup Guide", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
 ]
 
 
 def ensure_workspace() -> None:
-    """The left rail: four English entries, the guide opening as a page."""
+    """The module sidebar: three English entries pointing at real doctypes."""
     try:
-        if frappe.db.exists("Workspace Sidebar", SIDEBAR_NAME):
-            sidebar = frappe.get_doc("Workspace Sidebar", SIDEBAR_NAME)
-        else:
-            sidebar = frappe.new_doc("Workspace Sidebar")
-            sidebar.name = SIDEBAR_NAME
-        sidebar.title = "GoHighLevel"
-        sidebar.module = MODULE
-        sidebar.header_icon = "share-2"
-        sidebar.set("items", [])
-        for row in SIDEBAR_ITEMS:
-            sidebar.append("items", row)
-        sidebar.flags.ignore_permissions = True
-        sidebar.flags.ignore_links = True
-        sidebar.save()
+        name = frappe.db.get_value("Workspace", {"module": MODULE})
+        if not name:
+            return
+        ws = frappe.get_doc("Workspace", name)
+        ws.set("links", [])
+        ws.append("links", {"label": "GoHighLevel", "type": "Card Break"})
+        for row in WORKSPACE_LINKS:
+            ws.append("links", row)
+        ws.flags.ignore_links = True
+        ws.flags.ignore_mandatory = True
+        ws.save(ignore_permissions=True)
         frappe.db.commit()
         frappe.clear_cache()
     except Exception:
@@ -305,7 +342,7 @@ def ensure_assets_link() -> None:
     try:
         import os
 
-        sites = frappe.utils.get_sites_path()
+        sites = frappe.local.sites_path
         target = os.path.join(sites, "assets", APP_NAME)
         source = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "public"))
         if not os.path.isdir(source):
