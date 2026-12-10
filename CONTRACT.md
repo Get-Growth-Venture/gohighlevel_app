@@ -73,3 +73,16 @@ record. Email and phone are matching aids only.
 
 同步过的联系人都有 GoHighLevel contact id。**识别记录靠这个 id，不靠邮箱或电话。**
 邮箱和电话只用于初次匹配。
+
+## Address policy (per location)
+
+`Address Policy` decides what happens when an inbound contact carries an address
+that differs from the one on file:
+
+- `Fill blanks only` (default) — the existing address is never changed; empty
+  fields on it are filled in. No second record is created.
+- `Keep history` — the new address becomes its own Address record, the previous
+  one is marked `disabled` (archived) and stays readable. Nothing is deleted.
+
+In both modes an address also linked to a Customer or Supplier is left untouched:
+that record is somebody else's billing paperwork, not a contact detail.

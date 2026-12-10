@@ -205,12 +205,25 @@ def _sync_channels(doc, contact: dict) -> bool:
 # ---------------------------------------------------------------------------
 # Address
 # ---------------------------------------------------------------------------
+ADDRESS_FILL_BLANKS = "Fill blanks only"
+ADDRESS_KEEP_HISTORY = "Keep history"
+
+
+def _address_policy(settings) -> str:
+    """What to do when a form address disagrees with the one on file."""
+    try:
+        value = (settings or {}).get("address_policy")
+    except AttributeError:
+        value = getattr(settings, "address_policy", None)
+    return ADDRESS_KEEP_HISTORY if value == ADDRESS_KEEP_HISTORY else ADDRESS_FILL_BLANKS
+
+
 def _normalise(text) -> str:
     """Compare addresses the way a person would: ignore case and spacing."""
     return " ".join((text or "").lower().split())
 
 
-def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
+def _ensure_address(contact_doc, ghl_id: str, address_values: dict, policy: str = ADDRESS_FILL_BLANKS):
     """Keep the address a contact gave us, without ever losing an older one.
 
     A form address is a new fact, not a correction: when it differs from the
@@ -250,6 +263,10 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
                     current.flags.ignore_ghl_sync = True
                     current.update(gaps)
                     current.save(ignore_permissions=True)
+                return current.name
+
+            if policy != ADDRESS_KEEP_HISTORY:
+                # Fill-blanks mode: the contact keeps the address on file.
                 return current.name
 
             # A different street: keep the old record and add the new one.
@@ -379,7 +396,7 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
 
     merged_address = {field: local.get(field) for field in ADDRESS_SHARED}
     merged_address.update(address_values)
-    address_name = _ensure_address(doc, ghl_id, merged_address)
+    address_name = _ensure_address(doc, ghl_id, merged_address, policy=_address_policy(settings))
     if address_name and doc.get("address") != address_name:
         frappe.db.set_value("Contact", doc.name, "address", address_name)
         doc.address = address_name
@@ -449,7 +466,7 @@ def _create_contact(ghl_id, location_id, policy, incoming, incoming_address, eve
         _sync_channels(doc, contact or {})
         doc.save(ignore_permissions=True)
 
-    address_name = _ensure_address(doc, ghl_id, incoming_address)
+    address_name = _ensure_address(doc, ghl_id, incoming_address, policy=_address_policy(settings))
     if address_name:
         frappe.db.set_value("Contact", doc.name, "address", address_name)
         doc.address = address_name

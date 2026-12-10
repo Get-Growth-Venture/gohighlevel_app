@@ -16,6 +16,7 @@
   "section_break_sync",
   "sync_direction",
   "conflict_policy",
+  "address_policy",
   "last_sync_at"
  ],
  "fields": [
@@ -80,6 +81,14 @@
    "label": "Conflict Policy",
    "options": "Latest wins\nGHL wins\nFrappe wins",
    "description": "Who wins when the same field was changed in both systems."
+  },
+  {
+   "fieldname": "address_policy",
+   "fieldtype": "Select",
+   "label": "Address Policy",
+   "options": "Fill blanks only\nKeep history",
+   "default": "Fill blanks only",
+   "description": "Fill blanks only: an existing address is never changed. Keep history: a different address becomes a new record and the old one is archived, never deleted."
   },
   {
    "fieldname": "last_sync_at",

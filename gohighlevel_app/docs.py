@@ -240,7 +240,7 @@ SCOPE_HTML = """<div style="max-width:860px;font-size:13px;line-height:1.65;colo
   <tr><td style="padding:7px 10px;border:1px solid #e5e7eb">Address line 1, city, state, postal code</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">read / write</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">read / write</td>
-      <td style="padding:7px 10px;border:1px solid #e5e7eb">stored as a linked address</td></tr>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">stored as a linked address, see section 7</td></tr>
   <tr><td style="padding:7px 10px;border:1px solid #e5e7eb">Company name</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">read / write</td>
       <td style="padding:7px 10px;border:1px solid #e5e7eb">read / write</td>
@@ -313,5 +313,22 @@ SCOPE_HTML = """<div style="max-width:860px;font-size:13px;line-height:1.65;colo
   <li>Failures are retried, then recorded with the reason. Nothing is silently dropped.</li>
   <li>While the location is disabled, incoming events are refused so GoHighLevel keeps them for a retry.</li>
 </ul>
+
+<div style="font-weight:600;font-size:14px;margin:0 0 8px">7 &nbsp;When a form sends a different address</div>
+<p style="margin:0 0 10px;color:#374151">The <b>Address Policy</b> on the location record decides. A supplier or customer
+address is never touched in either case.</p>
+<table style="border-collapse:collapse;width:100%;font-size:12.5px;margin-bottom:20px">
+  <tr style="background:#f3f4f6">
+    <th style="text-align:left;padding:7px 10px;border:1px solid #e5e7eb">Policy</th>
+    <th style="text-align:left;padding:7px 10px;border:1px solid #e5e7eb">What happens</th>
+    <th style="text-align:left;padding:7px 10px;border:1px solid #e5e7eb">Use it when</th>
+  </tr>
+  <tr><td style="padding:7px 10px;border:1px solid #e5e7eb"><b>Fill blanks only</b> (default)</td>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">The address on file is kept. Only fields that are empty are filled in.</td>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">The address record is business data that people maintain by hand</td></tr>
+  <tr><td style="padding:7px 10px;border:1px solid #e5e7eb"><b>Keep history</b></td>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">A different street becomes a new address record; the previous one is marked archived and stays searchable. Nothing is deleted.</td>
+      <td style="padding:7px 10px;border:1px solid #e5e7eb">You want the trail of where a contact used to live or work</td></tr>
+</table>
 
 </div>"""
