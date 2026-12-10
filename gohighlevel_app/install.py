@@ -332,6 +332,37 @@ def ensure_workspace() -> None:
         frappe.log_error(title="gohighlevel_app: workspace", message=frappe.get_traceback())
 
 
+SIDEBAR_ITEMS = [
+    {"label": "Home", "type": "Link", "link_type": "Workspace", "link_to": "gohighlevel", "icon": "home"},
+    {"label": "Locations", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Set", "icon": "map-pin"},
+    {"label": "Sync Log", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
+    {"label": "Setup Guide", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
+]
+
+
+def ensure_sidebar() -> None:
+    """The left rail comes from the site's Custom Sidebar, not the workspace.
+
+    Frappe v16 keeps a Custom Sidebar per module that overrides the workspace
+    links; editing the workspace alone leaves the rail unchanged.
+    """
+    try:
+        names = frappe.get_all("Custom Sidebar", filters={"module": MODULE}, pluck="name")
+        doc = frappe.get_doc("Custom Sidebar", names[0]) if names else frappe.new_doc("Custom Sidebar")
+        doc.module = MODULE
+        doc.label = "GoHighLevel"
+        doc.header_icon = "share-2"
+        doc.set("sidebar_items", [])
+        for row in SIDEBAR_ITEMS:
+            doc.append("sidebar_items", row)
+        doc.flags.ignore_permissions = True
+        doc.save(ignore_permissions=True)
+        frappe.db.commit()
+        frappe.clear_cache()
+    except Exception:
+        frappe.log_error(title="gohighlevel_app: custom sidebar", message=frappe.get_traceback())
+
+
 def ensure_assets_link() -> None:
     """Symlink this app's public/ into sites/assets so its logo is served.
 
@@ -423,6 +454,7 @@ def after_migrate() -> None:
     ensure_custom_fields()
     ensure_guide_page()
     ensure_workspace()
+    ensure_sidebar()
     ensure_assets_link()
     frappe.db.commit()
 
