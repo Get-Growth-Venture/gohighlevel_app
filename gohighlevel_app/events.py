@@ -156,3 +156,16 @@ def on_trash(doc, method=None):
         )
     except Exception:
         frappe.logger("gohighlevel").error("Could not queue delete for %s", doc.name, exc_info=True)
+
+
+def stamp_local_edit(doc, method=None):
+    """Remember when a person last edited this contact in the ERP.
+
+    Sync writes carry ignore_ghl_sync and are skipped, so the stamp only moves
+    when somebody actually typed something. The conflict policy compares this
+    against the GoHighLevel timestamp instead of `modified`, which our own
+    writes would otherwise push into the future.
+    """
+    if getattr(doc.flags, "ignore_ghl_sync", False):
+        return
+    doc.custom_ghl_erp_edited_at = frappe.utils.now_datetime()

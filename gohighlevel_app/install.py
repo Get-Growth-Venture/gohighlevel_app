@@ -37,6 +37,16 @@ CONTACT_FIELDS = [
         "insert_after": "custom_custom_gohighlevel_locationid",
     },
     {
+        "fieldname": "custom_ghl_erp_edited_at",
+        "label": "Last Edited In This ERP",
+        "fieldtype": "Datetime",
+        "hidden": 1,
+        "read_only": 1,
+        "no_copy": 1,
+        "insert_after": "custom_ghl_sync_hash",
+        "description": "Set when a person edits this contact here. Sync writes do not touch it, so a later GoHighLevel change is not mistaken for an older one.",
+    },
+    {
         "fieldname": "custom_ghl_sync_origin",
         "label": "GoHighLevel Sync Origin",
         "fieldtype": "Data",

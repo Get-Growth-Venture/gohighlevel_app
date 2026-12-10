@@ -12,6 +12,7 @@ app_license = "mit"
 # push can never prevent a user from saving a contact.
 doc_events = {
     "Contact": {
+        "before_save": "gohighlevel_app.events.stamp_local_edit",
         "after_insert": "gohighlevel_app.events.after_insert",
         "on_update": "gohighlevel_app.events.on_update",
         "on_trash": "gohighlevel_app.events.on_trash",

@@ -415,7 +415,10 @@ def upsert_from_ghl(contact: dict, location_id: str | None = None, event: str = 
         return {"status": "skipped", "reason": "echo"}
 
     local = _local_shared(doc)
-    local_dt = _local_to_utc(doc.modified)
+    # Not doc.modified: our own sync writes move that timestamp, which would make
+    # every GoHighLevel change look older than the ERP copy and be dropped.
+    local_edit = doc.get("custom_ghl_erp_edited_at")
+    local_dt = _local_to_utc(local_edit) if local_edit else None
     to_write, conflicts = mapper.resolve_conflicts(local, incoming_view, local_dt, incoming_dt, policy)
 
     contact_values = {k: v for k, v in to_write.items() if k in CONTACT_SHARED}
