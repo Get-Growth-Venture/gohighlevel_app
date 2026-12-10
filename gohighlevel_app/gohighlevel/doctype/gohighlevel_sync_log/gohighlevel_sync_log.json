@@ -22,7 +22,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Direction",
-   "options": "Inbound\nOutbound",
+   "options": "Inbound\nOutbound\nSystem",
    "read_only": 1
   },
   {
