@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 from frappe.model.document import Document
 
-from ...docs import SCOPE_HTML, SETUP_TEMPLATE
+from gohighlevel_app.docs import SCOPE_HTML, SETUP_TEMPLATE
 
 
 class GoHighLevelGuide(Document):
