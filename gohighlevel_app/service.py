@@ -223,6 +223,53 @@ def _normalise(text) -> str:
     return " ".join((text or "").lower().split())
 
 
+def _find_reusable_address(values: dict, ghl_id: str):
+    """An address already in the book for the same street, if there is one.
+
+    The connection must not grow a second copy of a place that is already
+    recorded: the address book is shared, and two records for one street make
+    every later report wrong.
+    """
+    street = _normalise(values.get("address_line1"))
+    if not street:
+        return None
+    pincode = (values.get("pincode") or "").strip()
+    rows = frappe.db.sql(
+        """select name, address_line1, ifnull(pincode,'') pin, ifnull(custom_ghl_contact_id,'') gid
+           from `tabAddress`
+           where ifnull(disabled,0)=0 and (ifnull(pincode,'')='' or %s='' or ifnull(pincode,'')=%s)""",
+        (pincode, pincode),
+        as_dict=True,
+    )
+    best = None
+    for row in rows:
+        if _normalise(row["address_line1"]) != street:
+            continue
+        if row["gid"] and row["gid"] != ghl_id:
+            continue  # belongs to another GoHighLevel contact
+        if row["gid"] == ghl_id:
+            continue  # a previous record of this same contact
+        best = row["name"]
+        if not row["gid"]:
+            break  # prefer one nobody has claimed
+    return best
+
+
+def _link_address(address_name: str, contact_doc, ghl_id: str) -> None:
+    """Point the contact at an existing address, without disturbing others."""
+    address = frappe.get_doc("Address", address_name)
+    if not any(
+        link.link_doctype == "Contact" and link.link_name == contact_doc.name
+        for link in address.links
+    ):
+        address.append("links", {"link_doctype": "Contact", "link_name": contact_doc.name})
+    shared = frappe.db.count("Contact", {"address": address_name, "name": ["!=", contact_doc.name]})
+    if not address.custom_ghl_contact_id and not shared:
+        address.custom_ghl_contact_id = ghl_id
+    address.flags.ignore_ghl_sync = True
+    address.save(ignore_permissions=True)
+
+
 def _ensure_address(contact_doc, ghl_id: str, address_values: dict, policy: str = ADDRESS_FILL_BLANKS):
     """Keep the address a contact gave us, without ever losing an older one.
 
@@ -289,6 +336,11 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict, policy: str 
                 if "(archived)" not in title:
                     current.address_title = (title + " (archived)").strip()[:140]
                 current.save(ignore_permissions=True)
+
+        reused = _find_reusable_address(values, ghl_id)
+        if reused:
+            _link_address(reused, contact_doc, ghl_id)
+            return reused
 
         address = frappe.new_doc("Address")
         address.flags.ignore_ghl_sync = True
