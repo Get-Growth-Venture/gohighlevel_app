@@ -232,8 +232,17 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
         if name:
             address = frappe.get_doc("Address", name)
             address.flags.ignore_ghl_sync = True
-            address.update({k: v for k, v in values.items() if v not in (None, "")})
-            address.save(ignore_permissions=True)
+            # Fill gaps only. A billing or mailing address that someone typed in
+            # the ERP outranks whatever a lead form once put into GoHighLevel, so
+            # an existing value is never replaced and never deleted.
+            gaps = {
+                k: v
+                for k, v in values.items()
+                if k != "custom_ghl_contact_id" and v not in (None, "") and not address.get(k)
+            }
+            if gaps:
+                address.update(gaps)
+                address.save(ignore_permissions=True)
         else:
             address = frappe.new_doc("Address")
             address.flags.ignore_ghl_sync = True
