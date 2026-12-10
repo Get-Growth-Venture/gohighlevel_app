@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import APP_NAME, MODULE
-from .docs import GUIDE_DOCTYPE, GUIDE_LABEL
+from .docs import GUIDE_DOCTYPE, GUIDE_LABEL, SCOPE_HTML, SETUP_TEMPLATE
 
 CONTACT_FIELDS = [
     {
@@ -222,13 +222,68 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
-def ensure_guide_page() -> None:
-    """Make sure the guide page is reachable from the module navigation.
+def _guide_fields() -> list:
+    """Fields for the guide page, with this site's own address baked in."""
+    return [
+        {"fieldname": "tab_setup", "fieldtype": "Tab Break", "label": "Setup guide"},
+        {
+            "fieldname": "setup_html",
+            "fieldtype": "HTML",
+            "label": "Setup guide",
+            "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
+        },
+        {"fieldname": "tab_scope", "fieldtype": "Tab Break", "label": "What syncs"},
+        {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
+    ]
 
-    The page itself ships as a Single DocType, so its table is created by
-    migrate. This only fixes up the sidebar entry.
+
+def ensure_guide_page() -> None:
+    """Create or refresh the setup guide page shown in the sidebar.
+
+    A Single DocType whose HTML fields carry the page body; the body is stored
+    in the doctype definition itself, so it is rewritten here whenever the text
+    in docs.py changes.
     """
     try:
+        fields = _guide_fields()
+        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
+            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
+            changed = False
+            for spec in fields:
+                row = next((f for f in doc.fields if f.fieldname == spec["fieldname"]), None)
+                if row is None:
+                    doc.append("fields", spec)
+                    changed = True
+                elif spec.get("options") and row.options != spec["options"]:
+                    row.options = spec["options"]
+                    changed = True
+            if changed:
+                doc.flags.ignore_permissions = True
+                doc.flags.ignore_links = True
+                doc.save()
+        else:
+            frappe.get_doc(
+                {
+                    "doctype": "DocType",
+                    "name": GUIDE_DOCTYPE,
+                    "module": MODULE,
+                    "custom": 1,
+                    "issingle": 1,
+                    "istable": 0,
+                    "editable_grid": 1,
+                    "allow_rename": 0,
+                    "hide_toolbar": 1,
+                    "track_changes": 0,
+                    "engine": "InnoDB",
+                    "fields": fields,
+                    "permissions": [
+                        {"role": "System Manager", "read": 1, "write": 1, "create": 1,
+                         "delete": 1, "export": 1, "print": 1, "email": 1,
+                         "share": 1, "report": 1}
+                    ],
+                }
+            ).insert(ignore_permissions=True)
+
         workspace = frappe.db.get_value("Workspace", {"module": MODULE})
         if workspace:
             ws = frappe.get_doc("Workspace", workspace)
@@ -359,6 +414,7 @@ def after_migrate() -> None:
     align_module_name()
     repair_legacy_fields()
     ensure_custom_fields()
+    ensure_guide_page()
     ensure_workspace()
     ensure_assets_link()
     frappe.db.commit()
