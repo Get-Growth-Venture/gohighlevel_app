@@ -13,6 +13,7 @@
   "column_break_conn",
   "private_token",
   "webhook_key",
+  "webhook_url",
   "section_break_sync",
   "sync_direction",
   "conflict_policy",
@@ -60,6 +61,14 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "Append ?key=<this value> to the webhook URL you paste into GoHighLevel."
+  },
+  {
+   "fieldname": "webhook_url",
+   "fieldtype": "Small Text",
+   "label": "Webhook URL",
+   "read_only": 1,
+   "no_copy": 0,
+   "description": "Paste this whole address into the GoHighLevel webhook action. It already contains the key and follows any rotation."
   },
   {
    "fieldname": "section_break_sync",

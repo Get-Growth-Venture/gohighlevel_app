@@ -22,16 +22,16 @@ SETUP_TEMPLATE = """<div style="max-width:860px;font-size:13px;line-height:1.7;c
 <div style="border:1px solid #e5e7eb;border-radius:8px;padding:16px 18px;margin-bottom:14px">
   <div style="font-weight:600;font-size:14px;margin-bottom:10px">Step 1 &nbsp;Get your webhook address</div>
 
-  <p style="margin:0 0 10px">This is the address GoHighLevel will call whenever a contact changes. You build it once
-  by putting your key into the address of this site.</p>
+  <p style="margin:0 0 10px">This is the address GoHighLevel will call whenever a contact changes.
+  It is already written on the location record &mdash; you never have to assemble it by hand.</p>
 
-  <p style="margin:0 0 8px">Copy the value of <b>Webhook Key</b> on this record, then replace
-  <b style="color:#b91c1c">YOUR-WEBHOOK-KEY</b> below with it:</p>
+  <p style="margin:0 0 8px">Open the location record and copy the whole <b>Webhook URL</b> field
+  (it already carries the key). It looks like this:</p>
 
-  <pre style="background:#f6f8fa;border:1px solid #e5e7eb;border-radius:6px;padding:12px 14px;margin:0 0 12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all">https://%%SITE%%/api/method/gohighlevel_app.api.webhook?key=<b style="color:#b91c1c">YOUR-WEBHOOK-KEY</b></pre>
+  <pre style="background:#f6f8fa;border:1px solid #e5e7eb;border-radius:6px;padding:12px 14px;margin:0 0 12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all">https://%%SITE%%/api/method/gohighlevel_app.api.webhook?key=<b style="color:#b91c1c">your-key</b></pre>
 
-  <p style="margin:0 0 8px">Where the key comes from: the <b>Webhook Key</b> field at the top of this record
-  (32 characters, no spaces).</p>
+  <p style="margin:0 0 8px">Copy that field rather than typing the address: the key inside it changes
+  whenever <b>Reset webhook key</b> is used, and the field follows along.</p>
 
   <p style="margin:0 0 8px;color:#92400e;background:#fffbeb;border-left:3px solid #f59e0b;padding:8px 10px;border-radius:4px">
     Keep the finished address somewhere handy &mdash; step 4 needs it twice.

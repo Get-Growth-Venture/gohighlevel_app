@@ -8,6 +8,16 @@ class GoHighLevelSet(Document):
         if not self.webhook_key:
             self.webhook_key = frappe.generate_hash(length=32)
 
+    def before_save(self):
+        self.webhook_url = self.build_webhook_url()
+
+    def build_webhook_url(self) -> str:
+        """The exact address to paste into GoHighLevel, key included."""
+        return (
+            f"https://{frappe.local.site}/api/method/"
+            f"gohighlevel_app.api.webhook?key={self.webhook_key or ''}"
+        )
+
     def on_trash(self):
         """Deleting a location must never take contacts with it.
 

@@ -334,6 +334,7 @@ def ensure_workspace() -> None:
 
 def after_install() -> None:
     ensure_custom_fields()
+    ensure_webhook_url()
     ensure_guide_page()
     ensure_workspace()
     ensure_assets_link()
@@ -402,6 +403,22 @@ def align_module_name() -> None:
         frappe.clear_cache()
     except Exception:
         frappe.log_error(title="gohighlevel_app: align module name", message=frappe.get_traceback())
+
+
+def ensure_webhook_url() -> None:
+    """Fill in the copy-ready webhook address for every existing location."""
+    try:
+        for row in frappe.get_all("GoHighLevel Set", fields=["name", "webhook_key"]):
+            if not row.webhook_key:
+                continue
+            url = (
+                f"https://{frappe.local.site}/api/method/"
+                f"gohighlevel_app.api.webhook?key={row.webhook_key}"
+            )
+            if frappe.db.get_value("GoHighLevel Set", row.name, "webhook_url") != url:
+                frappe.db.set_value("GoHighLevel Set", row.name, "webhook_url", url)
+    except Exception:
+        frappe.log_error(title="gohighlevel_app: webhook url", message=frappe.get_traceback())
 
 
 def after_migrate() -> None:
