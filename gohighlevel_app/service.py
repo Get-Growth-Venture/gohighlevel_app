@@ -206,50 +206,69 @@ def _sync_channels(doc, contact: dict) -> bool:
 # Address
 # ---------------------------------------------------------------------------
 def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
-    """Create or update the Address owned by this GHL contact.
+    """Keep the address a contact gave us, without ever losing an older one.
 
-    Frappe requires address_line1 on Address, so a contact that only carries a
-    city or a country gets no Address document; the values stay on the Contact.
+    A form address is a new fact, not a correction: when it differs from the
+    one on file the ERP keeps the old record (marked disabled, i.e. archived)
+    and links a fresh Address to the contact. Nothing is deleted, and an
+    address someone typed in the ERP is never touched.
     """
     if not address_values.get("address_line1"):
         return None
     if not any(address_values.get(field) for field in ADDRESS_SHARED):
         return None
 
-    name = frappe.db.get_value("Address", {"custom_ghl_contact_id": ghl_id}, "name")
     values = {
         "address_line1": address_values.get("address_line1"),
         "city": address_values.get("city"),
         "state": address_values.get("state"),
         "pincode": address_values.get("pincode"),
-        "custom_ghl_contact_id": ghl_id,
     }
     country = _country_name(address_values.get("country_code"))
     if country:
         values["country"] = country
+    values = {k: v for k, v in values.items() if v not in (None, "")}
 
     try:
-        if name:
-            address = frappe.get_doc("Address", name)
-            address.flags.ignore_ghl_sync = True
-            # Fill gaps only. A billing or mailing address that someone typed in
-            # the ERP outranks whatever a lead form once put into GoHighLevel, so
-            # an existing value is never replaced and never deleted.
-            gaps = {
-                k: v
-                for k, v in values.items()
-                if k != "custom_ghl_contact_id" and v not in (None, "") and not address.get(k)
-            }
-            if gaps:
-                address.update(gaps)
-                address.save(ignore_permissions=True)
-        else:
-            address = frappe.new_doc("Address")
-            address.flags.ignore_ghl_sync = True
-            address.update({k: v for k, v in values.items() if v not in (None, "")})
-            address.address_title = (contact_doc.get("full_name") or ghl_id)[:120]
-            address.address_type = "Billing"
-            address.insert(ignore_permissions=True)
+        current_name = frappe.db.get_value("Address", {"custom_ghl_contact_id": ghl_id}, "name")
+
+        if current_name:
+            current = frappe.get_doc("Address", current_name)
+            # Same street and number means the same address; fill any blank
+            # field on it instead of creating a second record.
+            same_place = all(
+                not values.get(field)
+                or not current.get(field)
+                or values.get(field) == current.get(field)
+                for field in ADDRESS_SHARED
+            )
+            if same_place:
+                gaps = {k: v for k, v in values.items() if v and not current.get(k)}
+                if gaps:
+                    current.flags.ignore_ghl_sync = True
+                    current.update(gaps)
+                    current.save(ignore_permissions=True)
+                return current.name
+
+            # A different address: archive the old one, keep it readable.
+            current.flags.ignore_ghl_sync = True
+            current.disabled = 1
+            current.custom_ghl_contact_id = None
+            title = current.address_title or ""
+            if "(archived)" not in title:
+                current.address_title = (title + " (archived)").strip()[:140]
+            current.save(ignore_permissions=True)
+
+        address = frappe.new_doc("Address")
+        address.flags.ignore_ghl_sync = True
+        address.update(values)
+        address.custom_ghl_contact_id = ghl_id
+        address.address_title = (contact_doc.get("full_name") or ghl_id)[:120]
+        address.address_type = values.get("address_type") or "Billing"
+        address.is_primary_address = 1
+        if contact_doc:
+            address.append("links", {"link_doctype": "Contact", "link_name": contact_doc.name})
+        address.insert(ignore_permissions=True)
         return address.name
     except Exception as exc:
         sync_log.log(
@@ -262,7 +281,6 @@ def _ensure_address(contact_doc, ghl_id: str, address_values: dict):
             payload=values,
         )
         return None
-
 
 # ---------------------------------------------------------------------------
 # Inbound: GoHighLevel -> Frappe
