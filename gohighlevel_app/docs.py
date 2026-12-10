@@ -4,9 +4,6 @@ SETUP_TEMPLATE contains %%SITE%%, replaced with the site name at install time â€
 the address has to be the real one, a reader cannot be expected to assemble it.
 """
 
-GUIDE_DOCTYPE = "GoHighLevel Guide"
-GUIDE_LABEL = "Setup guide"
-
 SETUP_TEMPLATE = """<div style="max-width:860px;font-size:13px;line-height:1.7;color:#1f2937">
 
 <div style="padding:14px 16px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:22px">
@@ -332,3 +329,13 @@ address is never touched in either case.</p>
 </table>
 
 </div>"""
+
+
+GUIDE_ROUTE = "gohighlevel-guide"
+GUIDE_TITLE = "Setup guide"
+
+
+def guide_html(site: str) -> str:
+    """One page, no tabs: the setup steps and the scope table."""
+    setup = SETUP_TEMPLATE.replace("%%SITE%%", site)
+    return f'<div style="max-width:860px;padding:8px 4px">{setup}{SCOPE_HTML}</div>'

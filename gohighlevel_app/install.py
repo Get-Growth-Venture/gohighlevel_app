@@ -5,7 +5,7 @@ from __future__ import annotations
 import frappe
 
 from .constants import APP_NAME, MODULE
-from .docs import GUIDE_DOCTYPE, GUIDE_LABEL, SCOPE_HTML, SETUP_TEMPLATE
+from .docs import GUIDE_ROUTE, GUIDE_TITLE, guide_html
 
 CONTACT_FIELDS = [
     {
@@ -232,124 +232,59 @@ def ensure_custom_fields() -> None:
         _create_field_safely("Address", definition)
 
 
-def _guide_fields() -> list:
-    """Fields for the guide page, with this site's own address baked in."""
-    return [
-        {"fieldname": "tab_setup", "fieldtype": "Tab Break", "label": "Setup guide"},
-        {
-            "fieldname": "setup_html",
-            "fieldtype": "HTML",
-            "label": "Setup guide",
-            "options": SETUP_TEMPLATE.replace("%%SITE%%", frappe.local.site),
-        },
-        {"fieldname": "tab_scope", "fieldtype": "Tab Break", "label": "What syncs"},
-        {"fieldname": "scope_html", "fieldtype": "HTML", "label": "What syncs", "options": SCOPE_HTML},
-    ]
-
-
 def ensure_guide_page() -> None:
-    """Create or refresh the setup guide page shown in the sidebar.
+    """Publish the setup guide as a web page at /gohighlevel-guide.
 
-    A Single DocType whose HTML fields carry the page body; the body is stored
-    in the doctype definition itself, so it is rewritten here whenever the text
-    in docs.py changes.
+    A web page is what the sidebar wants: a clean URL, no desk form, no tabs,
+    and nothing to migrate. The text lives in docs.py so it can be edited here.
     """
     try:
-        fields = _guide_fields()
-        if frappe.db.exists("DocType", GUIDE_DOCTYPE):
-            doc = frappe.get_doc("DocType", GUIDE_DOCTYPE)
-            changed = False
-            for spec in fields:
-                row = next((f for f in doc.fields if f.fieldname == spec["fieldname"]), None)
-                if row is None:
-                    doc.append("fields", spec)
-                    changed = True
-                elif spec.get("options") and row.options != spec["options"]:
-                    row.options = spec["options"]
-                    changed = True
-            if changed:
-                doc.flags.ignore_permissions = True
-                doc.flags.ignore_links = True
-                doc.save()
-        else:
-            frappe.get_doc(
-                {
-                    "doctype": "DocType",
-                    "name": GUIDE_DOCTYPE,
-                    "module": MODULE,
-                    "custom": 1,
-                    "issingle": 1,
-                    "istable": 0,
-                    "editable_grid": 1,
-                    "allow_rename": 0,
-                    "hide_toolbar": 1,
-                    "track_changes": 0,
-                    "engine": "InnoDB",
-                    "fields": fields,
-                    "permissions": [
-                        {"role": "System Manager", "read": 1, "write": 1, "create": 1,
-                         "delete": 1, "export": 1, "print": 1, "email": 1,
-                         "share": 1, "report": 1}
-                    ],
-                }
-            ).insert(ignore_permissions=True)
+        from .docs import GUIDE_ROUTE, GUIDE_TITLE, guide_html
 
-        workspace = frappe.db.get_value("Workspace", {"module": MODULE})
-        if workspace:
-            ws = frappe.get_doc("Workspace", workspace)
-            if not any(row.link_to == GUIDE_DOCTYPE for row in ws.shortcuts):
-                row = ws.append("shortcuts", {})
-                row.type = "DocType"
-                row.link_to = GUIDE_DOCTYPE
-                row.label = GUIDE_LABEL
-                row.idx = len(ws.shortcuts)
-                ws.flags.ignore_mandatory = True
-                ws.save(ignore_permissions=True)
+        html = guide_html(frappe.local.site)
+        name = frappe.db.get_value("Web Page", {"route": GUIDE_ROUTE})
+        if name:
+            page = frappe.get_doc("Web Page", name)
+        else:
+            page = frappe.new_doc("Web Page")
+            page.route = GUIDE_ROUTE
+        page.title = GUIDE_TITLE
+        page.published = 1
+        page.show_title = 0
+        page.content_type = "HTML"
+        page.content = html
+        page.flags.ignore_permissions = True
+        page.save()
         frappe.db.commit()
     except Exception:
         frappe.log_error(title="gohighlevel_app: guide page", message=frappe.get_traceback())
 
 
+WORKSPACE_LINKS = [
+    {"label": "Locations", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Set", "icon": "map-pin"},
+    {"label": "Sync Log", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
+    {"label": "Setup Guide", "type": "Link", "link_type": "URL", "url": f"/{GUIDE_ROUTE}", "icon": "book-open"},
+]
+
+
 def ensure_workspace() -> None:
-    """Give the app a sidebar: 首页 / 地点 / 同步日志 / 使用指南.
-
-    Frappe 16 draws an app's sidebar from a ``Custom Sidebar`` for its module.
-    With none, it computes a base from the workspace, which surfaces the cards
-    but not the pages behind them.
-    """
-    if not frappe.db.exists("DocType", "Custom Sidebar"):
-        return
-
-    existing = frappe.get_all("Custom Sidebar", filters={"module": "gohighlevel"}, pluck="name")
-    if existing:
-        doc = frappe.get_doc("Custom Sidebar", existing[0])
-        doc.set("sidebar_items", [])
-    else:
-        doc = frappe.new_doc("Custom Sidebar")
-        doc.module = "gohighlevel"
-        doc.label = "GoHighLevel"
-        doc.header_icon = "cloud"
-    for row in [
-        {"label": "首页", "type": "Link", "link_type": "Workspace", "link_to": "gohighlevel", "icon": "house"},
-        {"label": "地点", "type": "Link", "link_type": "DocType", "link_to": LOCATION_DOCTYPE, "icon": "map-pin"},
-        {"label": "同步日志", "type": "Link", "link_type": "DocType", "link_to": "GoHighLevel Sync Log", "icon": "list"},
-        {"label": "使用指南", "type": "Link", "link_type": "DocType", "link_to": GUIDE_DOCTYPE, "icon": "book-open"},
-    ]:
-        doc.append("sidebar_items", row)
-    doc.flags.ignore_links = True
-    doc.save(ignore_permissions=True)
-    frappe.db.commit()
-    frappe.clear_cache()
-
-
-def after_install() -> None:
-    ensure_custom_fields()
-    ensure_webhook_url()
-    ensure_guide_page()
-    ensure_workspace()
-    ensure_assets_link()
-    frappe.db.commit()
-
+    """Keep the sidebar in step with the app: three English entries, fixed URLs."""
+    try:
+        name = frappe.db.get_value("Workspace", {"module": MODULE})
+        if not name:
+            return
+        ws = frappe.get_doc("Workspace", name)
+        ws.set("links", [])
+        ws.append("links", {"label": "GoHighLevel", "type": "Card Break"})
+        for row in WORKSPACE_LINKS:
+            ws.append("links", row)
+        ws.flags.ignore_links = True
+        ws.flags.ignore_mandatory = True
+        ws.save(ignore_permissions=True)
+        frappe.db.commit()
+        frappe.clear_cache()
+    except Exception:
+        frappe.log_error(title="gohighlevel_app: workspace", message=frappe.get_traceback())
 
 
 def ensure_assets_link() -> None:
