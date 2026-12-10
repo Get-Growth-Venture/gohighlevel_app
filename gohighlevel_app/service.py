@@ -154,53 +154,51 @@ def _split_name(full_name: str) -> tuple[str, str]:
 def _sync_channels(doc, contact: dict) -> bool:
     """Keep the primary e-mail/phone and the child tables in step with GHL.
 
-    Additive only: an e-mail that exists in Frappe but not in GoHighLevel is
-    kept, so an ERP-side addition is never silently dropped by a sync.
+    Frappe recomputes Contact.phone / email_id from the child tables on every
+    save, so the child row is what decides. The incoming value is promoted to
+    primary; numbers and addresses already on file are kept as secondary ones,
+    so an ERP-side addition is never silently dropped by a sync.
     """
     changed = False
 
     emails = mapper._collect_emails(contact)
     if emails:
-        if mapper.normalize("email_id", doc.get("email_id")) != emails[0]:
+        wanted = mapper.normalize("email_id", emails[0])
+        rows = doc.get("email_ids") or []
+        primary = next((r for r in rows if r.is_primary), None)
+        if not primary or mapper.normalize("email_id", primary.email_id) != wanted:
+            ordered = [{"email_id": emails[0], "is_primary": 1}]
+            seen = {wanted}
+            for row in rows:
+                key = mapper.normalize("email_id", row.email_id)
+                if row.email_id and key not in seen:
+                    ordered.append({"email_id": row.email_id, "is_primary": 0})
+                    seen.add(key)
+            doc.set("email_ids", ordered)
+            changed = True
+        if doc.get("email_id") != emails[0]:
             doc.email_id = emails[0]
             changed = True
-        existing = {
-            mapper.normalize("email_id", row.email_id)
-            for row in (doc.get("email_ids") or [])
-            if row.email_id
-        }
-        missing = [email for email in emails if email not in existing]
-        if missing:
-            rows = [
-                {"email_id": email, "is_primary": 1 if index == 0 else 0}
-                for index, email in enumerate(emails)
-            ]
-            rows += [
-                {"email_id": email, "is_primary": 0} for email in existing if email not in emails
-            ]
-            doc.set("email_ids", rows)
-            changed = True
 
-    # Frappe recomputes Contact.phone from the phone_nos child table on every
-    # save (Contact.validate -> set_primary("phone")), so writing the field
-    # alone is silently undone. The child table is the real home of a number.
     phone = contact.get("phone")
     if phone:
-        existing = [row.phone for row in (doc.get("phone_nos") or []) if row.phone]
-        known = {mapper.normalize("phone", value) for value in existing}
-        if mapper.normalize("phone", phone) not in known:
-            rows = [{"phone": phone, "is_primary_phone": 1, "is_primary_mobile_no": 1}]
-            rows += [
-                {"phone": value}
-                for value in existing
-                if mapper.normalize("phone", value) != mapper.normalize("phone", phone)
-            ]
-            doc.set("phone_nos", rows)
+        wanted = mapper.normalize("phone", phone)
+        rows = doc.get("phone_nos") or []
+        primary = next((r for r in rows if r.is_primary_phone), None)
+        if not primary or mapper.normalize("phone", primary.phone) != wanted:
+            ordered = [{"phone": phone, "is_primary_phone": 1, "is_primary_mobile_no": 1}]
+            seen = {wanted}
+            for row in rows:
+                key = mapper.normalize("phone", row.phone)
+                if row.phone and key not in seen:
+                    ordered.append({"phone": row.phone, "is_primary_phone": 0, "is_primary_mobile_no": 0})
+                    seen.add(key)
+            doc.set("phone_nos", ordered)
             doc.phone = phone
+            doc.mobile_no = phone
             changed = True
 
     return changed
-
 
 # ---------------------------------------------------------------------------
 # Address
